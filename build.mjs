@@ -20,9 +20,12 @@ const assets = [
   ["pdf.worker.mjs", "legacy/build/pdf.worker.min.mjs"],
   ["LICENSE", "LICENSE"],
 ];
+// QuickJS is only used by the PDF scripting sandbox, which this viewer does not load.
+const unusedSandboxFiles = new Set(["quickjs-eval.js", "quickjs-eval.wasm", "LICENSE_QUICKJS", "LICENSE_PDFJS_QUICKJS"]);
 for (const folder of ["cmaps", "standard_fonts", "iccs", "wasm"]) {
   const entries = await readdir(join(directory, folder), { withFileTypes: true });
   for (const entry of entries) {
+    if (folder === "wasm" && unusedSandboxFiles.has(entry.name)) continue;
     if (entry.isFile()) assets.push([`${folder}/${entry.name}`, `${folder}/${entry.name}`]);
   }
 }

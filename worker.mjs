@@ -24,6 +24,8 @@ const securityHeaders = {
   "Referrer-Policy": "same-origin",
 };
 
+const staticHeaders = { ...securityHeaders, "Cache-Control": "public, max-age=31536000, immutable" };
+
 const localDomains = new Set(["alt", "arpa", "corp", "example", "home", "internal", "intranet", "invalid",
   "lan", "local", "localdomain", "localhost", "onion", "private", "test"]);
 
@@ -400,19 +402,19 @@ export default {
     const path = url.pathname;
     const read = request.method === "GET" || request.method === "HEAD";
     if (read && path === "/static/site.css") {
-      return new Response(cssSource, { headers: { ...securityHeaders, "Content-Type": "text/css; charset=utf-8" } });
+      return new Response(cssSource, { headers: { ...staticHeaders, "Content-Type": "text/css; charset=utf-8" } });
     }
     if (read && path === "/static/navigation.js") {
-      return new Response(navigationSource, { headers: { ...securityHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
+      return new Response(navigationSource, { headers: { ...staticHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
     }
     if (read && path === "/static/home-image-editor.js") {
-      return new Response(homeImageEditorSource, { headers: { ...securityHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
+      return new Response(homeImageEditorSource, { headers: { ...staticHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
     }
     if (read && path === "/static/about.js") {
-      return new Response(aboutSource, { headers: { ...securityHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
+      return new Response(aboutSource, { headers: { ...staticHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
     }
     if (read && path === "/static/resume-viewer.js") {
-      return new Response(resumeViewerSource, { headers: { ...securityHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
+      return new Response(resumeViewerSource, { headers: { ...staticHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
     }
     if (read && path.startsWith("/static/pdfjs/")) {
       if (!path.startsWith(pdfAssetPrefix)) return new Response(null, { status: 404 });
@@ -435,7 +437,7 @@ export default {
     }
     const local = env.LOCAL_MODE === true;
     const owner = local ? "local-owner" : request.headers.get("oai-authenticated-user-id");
-    const allowed = owner && (!env.SITE_OWNER_ID || owner === env.SITE_OWNER_ID);
+    const allowed = Boolean(owner) && owner === (env.SITE_OWNER_ID || (local ? "local-owner" : null));
     if (path === "/home-image/") {
       try {
         return await serveHomeImage(request, env, allowed ? owner : null);
@@ -479,7 +481,7 @@ export default {
         return message(503, "作品暂不可用", "请稍后重试。");
       }
     }
-    if (isResumePath(path)) return handleResume(request, env, { document, message, redirect }, owner);
+    if (isResumePath(path)) return handleResume(request, env, { document, message, redirect }, owner, allowed);
     if (read && path === "/workspace") return redirect("/workspace/");
     if (!path.startsWith("/workspace/")) return message(404, "页面不存在", "请从首页进入。");
     if (!owner) {

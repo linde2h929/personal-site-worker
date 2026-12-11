@@ -9,10 +9,11 @@ const schema = readdirSync(migrations).filter(name => name.endsWith(".sql")).sor
   .map(name => readFileSync(new URL(name, migrations), "utf8")).join("\n");
 const origin = "https://site.example";
 
-function setup() {
+function setup(siteOwnerId = "owner") {
   const database = new DatabaseSync(":memory:");
   database.exec(schema);
   const env = {
+    SITE_OWNER_ID: siteOwnerId,
     DB: {
       prepare(sql) {
         const statement = database.prepare(sql);
@@ -40,6 +41,11 @@ test("home, sign-in, account and origin checks", async () => {
   const { env, call } = setup();
   assert.match(await (await call("/")).text(), /示例站主/);
   assert.equal((await call("/workspace/")).status, 401);
+  delete env.SITE_OWNER_ID;
+  const denied = await call("/workspace/", "owner");
+  assert.equal(denied.status, 403);
+  assert.match(await denied.text(), /工作台仅供站主管理/);
+  env.SITE_OWNER_ID = "owner";
   assert.equal((await call("/workspace/tasks/new/", "owner", { title: "no" }, "https://elsewhere.example")).status, 403);
   const dashboard = await call("/workspace/", "owner");
   assert.equal(dashboard.status, 200);
@@ -58,13 +64,11 @@ test("home, sign-in, account and origin checks", async () => {
     assert.ok(!page.includes(description));
     assert.ok(page.includes(empty));
   }
-  env.SITE_OWNER_ID = "owner";
   assert.equal((await call("/workspace/", "visitor")).status, 403);
 });
 
 test("home summaries are limited, sorted, owner-scoped and private", async () => {
-  const { env, call, database } = setup();
-  env.SITE_OWNER_ID = "owner";
+  const { call, database } = setup();
   database.exec(`
     INSERT INTO tasks (owner, title, due_on, completed) VALUES
       ('owner', 'Later sample', '2099-12-01', 0), ('owner', 'No date sample', NULL, 0),
@@ -98,7 +102,6 @@ test("home summaries are limited, sorted, owner-scoped and private", async () =>
 
 test("owner setting retains default, escapes markup and appears across pages after saving", async () => {
   const { env, call, database } = setup();
-  env.SITE_OWNER_ID = "owner";
   env.BUCKET = { head: async () => null };
   const route = "/workspace/settings/";
   const form = new FormData();
@@ -125,7 +128,7 @@ test("owner setting retains default, escapes markup and appears across pages aft
 });
 
 test("projects retain the previous cover on failure and never expose other owners' records", async () => {
-  const { env, call, database } = setup();
+  const { env, call, database } = setup("a");
   const files = new Map();
   let failWriting = false;
   env.BUCKET = {
@@ -149,10 +152,12 @@ test("projects retain the previous cover on failure and never expose other owner
   assert.equal((await call(base + "new/", "a", form)).headers.get("location"), base);
   const first = database.prepare("SELECT * FROM projects WHERE id = 1").get();
   assert.match(await (await call("/", "a")).text(), /隔离作品/);
+  env.SITE_OWNER_ID = "b";
   assert.doesNotMatch(await (await call("/", "b")).text(), /隔离作品/);
   assert.equal((await call(cover)).status, 401);
   assert.equal((await call(cover, "b")).status, 404);
   assert.equal((await call(base + "1/edit/", "b", form)).status, 404);
+  env.SITE_OWNER_ID = "a";
   const image = await call(cover, "a");
   assert.equal(image.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
@@ -176,7 +181,6 @@ test("projects retain the previous cover on failure and never expose other owner
 
 test("project details keep the same record and respect owner and visibility", async () => {
   const { env, call, database } = setup();
-  env.SITE_OWNER_ID = "owner";
   env.BUCKET = { get: async () => ({ body: "isolated cover" }), head: async () => ({}) };
   const { id } = database.prepare(`INSERT INTO projects
     (owner, title, description, url, cover_key, cover_type, revision)
@@ -234,13 +238,15 @@ test("project details keep the same record and respect owner and visibility", as
 });
 
 test("link add, edit, escaping, record ownership and deletion", async () => {
-  const { call } = setup();
+  const { env, call } = setup("a");
   const path = "/workspace/links/";
   assert.equal((await call(path + "new/", "a", { name: "bad", url: "javascript:alert(1)" })).status, 422);
   assert.equal((await call(path + "new/", "a", { name: "<学>", url: "docs.example" })).status, 303);
   assert.match(await (await call(path, "a")).text(), /&lt;学&gt;/);
+  env.SITE_OWNER_ID = "b";
   assert.doesNotMatch(await (await call(path, "b")).text(), /docs\.example/);
   assert.equal((await call(path + "1/edit/", "b", { name: "x", url: "a.example" })).status, 404);
+  env.SITE_OWNER_ID = "a";
   assert.equal((await call(path + "1/edit/", "a", { name: "文档", url: "a.example" })).status, 303);
   assert.match(await (await call("/workspace/", "a")).text(), /文档/);
   assert.equal((await call(path + "1/delete/", "a", {})).status, 303);
@@ -248,7 +254,7 @@ test("link add, edit, escaping, record ownership and deletion", async () => {
 });
 
 test("task order, completion, reopening, update and deletion", async () => {
-  const { call } = setup();
+  const { call } = setup("a");
   const path = "/workspace/tasks/";
   assert.equal((await call(path + "new/", "a", { title: "No date" })).status, 303);
   assert.equal((await call(path + "new/", "a", { title: "Invalid", due_on: "2026-02-30" })).status, 422);
@@ -267,8 +273,7 @@ test("task order, completion, reopening, update and deletion", async () => {
 });
 
 test("task completion and undo are shared by home, overview and full list", async () => {
-  const { env, call } = setup();
-  env.SITE_OWNER_ID = "owner";
+  const { call } = setup();
   const item = "待办同步夹具";
   const state = "/workspace/tasks/1/status/";
   assert.equal((await call("/workspace/tasks/new/", "owner", { title: item })).status, 303);
@@ -290,7 +295,7 @@ test("task completion and undo are shared by home, overview and full list", asyn
 });
 
 test("bulk deletion is scoped to the selected records, owner and task filter", async () => {
-  const { call, database } = setup();
+  const { call, database } = setup("a");
   database.exec(`
     INSERT INTO tasks (id, owner, title, completed) VALUES
       (1, 'a', 'selected', 1), (2, 'a', 'unselected', 1),
