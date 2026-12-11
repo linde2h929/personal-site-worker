@@ -1,0 +1,17 @@
+dist/
+node_modules/
+.env
+.dev.vars
+outputs/
+/.openai/hosting.json
+/.wrangler/
+/.verify-pnpm-store/
+/.local-data/
+*.sqlite
+*.sqlite-*
+.env.*
+.dev.vars.*
+*.pem
+*.key
+*.pfx
+*.p12

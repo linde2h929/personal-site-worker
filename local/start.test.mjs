@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { request } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { PDFDocument } from "pdf-lib";
+
+const entry = fileURLToPath(new URL("./start.mjs", import.meta.url));
+
+async function availablePort() {
+  const socket = createServer();
+  await once(socket.listen(0, "127.0.0.1"), "listening");
+  const port = socket.address().port;
+  await new Promise(resolve => socket.close(resolve));
+  return port;
+}
+
+function forgedHostStatus(port) {
+  return new Promise((resolve, reject) => {
+    const message = request({ hostname: "127.0.0.1", port, headers: { Host: "unrelated.example" } }, response => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    message.once("error", reject);
+    message.end();
+  });
+}
+
+test("local HTTP startup, persistent workspace and isolated data directories", { timeout: 45000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "personal-site-test-"));
+  const port = await availablePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const first = join(directory, "第一份");
+  const second = join(directory, "第二份");
+  let processHandle;
+  let stopped;
+
+  async function stop() {
+    if (processHandle && processHandle.exitCode === null && processHandle.signalCode === null) processHandle.kill();
+    await stopped;
+  }
+  t.after(async () => {
+    await stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  async function start(dataDirectory) {
+    processHandle = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", entry,
+      "--port", String(port), "--data-dir", dataDirectory], { windowsHide: true });
+    const child = processHandle;
+    stopped = once(child, "close");
+    await new Promise((resolve, reject) => {
+      let output = "";
+      child.stdout.setEncoding("utf8").on("data", chunk => {
+        output += chunk;
+        if (output.includes(origin)) resolve();
+      });
+      child.stderr.setEncoding("utf8").on("data", chunk => { output += chunk; });
+      child.once("error", reject);
+      child.once("close", code => reject(new Error(`Local service exited with code ${code}\n${output}`)));
+    });
+  }
+
+  const get = (path, options) => fetch(origin + path, options);
+  const post = (path, body, source = origin) => get(path, {
+    method: "POST", redirect: "manual", headers: { Origin: source },
+    body: body instanceof FormData ? body : new URLSearchParams(body),
+  });
+  async function pageMatches(path, pattern, options) {
+    const response = await get(path, options);
+    assert.equal(response.status, 200, path);
+    assert.match(await response.text(), pattern);
+  }
+
+  await start(first);
+  await pageMatches("/workspace/tasks/", /目前没有未完成的待办/);
+  await pageMatches("/workspace/links/", /还没有常用链接/);
+  assert.equal((await get("/resume/document.pdf")).status, 404);
+  assert.equal(await forgedHostStatus(port), 403);
+  assert.equal((await get("/workspace/", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
+  assert.equal((await post("/workspace/tasks/new/", { title: "跨站写入" }, "https://unrelated.example")).status, 403);
+  assert.equal((await get("/workspace/tasks/new/", { method: "POST", body: new URLSearchParams({ title: "无来源写入" }) })).status, 403);
+
+  const task = "本机持久化待办";
+  assert.equal((await post("/workspace/tasks/new/", { title: task })).status, 303);
+  await pageMatches("/workspace/tasks/", new RegExp(task));
+  const toggle = "/workspace/tasks/1/status/";
+  const completed = "/workspace/tasks/?status=completed";
+  assert.equal((await post(toggle, { completed: "1" })).status, 303);
+  await pageMatches(completed, new RegExp(task));
+  assert.equal((await post(toggle, { completed: "0" })).status, 303);
+  await pageMatches("/workspace/tasks/", new RegExp(task));
+  assert.equal((await post(toggle, { completed: "1" })).status, 303);
+
+  assert.equal((await post("/workspace/links/new/", { name: "旧快链", url: "https://example.com" })).status, 303);
+  assert.equal((await post("/workspace/links/1/edit/", { name: "更新快链", url: "https://example.org" })).status, 303);
+  await pageMatches("/workspace/links/", /更新快链/, { headers: { "oai-authenticated-user-id": "another-user" } });
+
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const bytes = await pdf.save();
+  const form = new FormData();
+  form.set("resume", new Blob([bytes], { type: "application/pdf" }), "sample.pdf");
+  assert.equal((await post("/resume/upload/", form)).status, 303);
+  const download = "/resume/document.pdf?download=1";
+  async function checkDownload() {
+    const response = await get(download);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-disposition"), /^attachment/);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+    assert.equal((await get(download, { method: "HEAD" })).headers.get("content-length"), String(bytes.length));
+  }
+  await checkDownload();
+
+  const project = new FormData();
+  project.set("title", "本地作品示例");
+  project.set("description", "作品列表摘要");
+  project.set("background", "详情页背景");
+  project.set("visible", "1");
+  assert.equal((await post("/workspace/projects/new/", project)).status, 303);
+  await pageMatches("/", /href="\/projects\/1\/">本地作品示例<\/a>/);
+  await pageMatches("/projects/1/", /详情页背景/);
+
+  await stop();
+  await start(first);
+  await pageMatches(completed, new RegExp(task));
+  await pageMatches("/workspace/links/", /https:\/\/example\.org/);
+  await pageMatches("/projects/1/", /详情页背景/);
+  await checkDownload();
+
+  await stop();
+  await start(second);
+  await pageMatches("/workspace/tasks/", /目前没有未完成的待办/);
+  await pageMatches("/workspace/links/", /还没有常用链接/);
+  assert.equal((await get(download)).status, 404);
+  assert.equal((await get("/projects/1/")).status, 404);
+  assert.equal((await post("/workspace/tasks/new/", { title: "第二目录待办" })).status, 303);
+
+  await stop();
+  await start(first);
+  await pageMatches("/workspace/tasks/", /目前没有未完成的待办/);
+  await pageMatches(completed, new RegExp(task));
+  await checkDownload();
+});

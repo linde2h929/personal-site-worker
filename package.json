@@ -1,0 +1,17 @@
+{
+  "name": "personal-site-worker",
+  "private": true,
+  "version": "1.8.0",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node --disable-warning=ExperimentalWarning local/start.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test"
+  },
+  "dependencies": {
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "6.5.438"
+  },
+  "devDependencies": { "esbuild": "0.27.3" }
+}
