@@ -43,7 +43,7 @@ function setup() {
       headers: { Origin: source, ...(owner ? { "oai-authenticated-user-id": owner } : {}) },
     }), env);
   };
-  return { read, upload, failPut: () => { fail = true; } };
+  return { env, read, upload, failPut: () => { fail = true; } };
 }
 
 test("private resume upload, replacement and unmodified download", async () => {
@@ -67,13 +67,18 @@ test("private resume upload, replacement and unmodified download", async () => {
 });
 
 test("unauthorized and failed replacements preserve the current PDF", async () => {
-  const { read, upload, failPut } = setup();
+  const { env, read, upload, failPut } = setup();
   const first = await fixture(1);
   assert.equal((await upload(first)).status, 303);
   assert.equal((await read(pdfPath, null)).status, 401);
   assert.equal((await read(pdfPath, "visitor")).status, 403);
   assert.equal((await upload(first, null)).status, 401);
   assert.equal((await upload(first, "visitor")).status, 403);
+  delete env.SITE_OWNER_ID;
+  assert.equal((await read("/resume/")).status, 403);
+  assert.equal((await read(pdfPath)).status, 403);
+  assert.equal((await upload(first)).status, 403);
+  env.SITE_OWNER_ID = "owner";
   assert.equal((await upload(first, "owner", "https://unrelated.example")).status, 403);
   assert.equal((await upload(new TextEncoder().encode("%PDF-1.7\ninvalid\n%%EOF"))).status, 422);
   assert.equal((await upload(new Uint8Array(8 * 1024 * 1024 + 1))).status, 413);

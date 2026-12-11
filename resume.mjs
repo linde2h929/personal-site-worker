@@ -49,13 +49,12 @@ async function validatePdf(bytes) {
   return parsed.getPageCount() > 0;
 }
 
-export async function handleResume(request, env, { document, message, redirect },
-  owner = request.headers.get("oai-authenticated-user-id")) {
+export async function handleResume(request, env, { document, message, redirect }, owner, allowed) {
   const url = new URL(request.url);
   if (!owner) {
     return message(401, "登录以查看简历", "请使用你的 ChatGPT 账号登录。", "/signin-with-chatgpt?return_to=%2Fresume%2F");
   }
-  if (env.SITE_OWNER_ID && owner !== env.SITE_OWNER_ID) {
+  if (!allowed) {
     return message(403, "无法访问简历", "请使用站主账号访问。");
   }
   const bucket = env.BUCKET;
