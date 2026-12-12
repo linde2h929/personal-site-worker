@@ -66,7 +66,7 @@ export async function serveHomeImage(request, env, owner) {
   }
   const pathname = key(owner, current.version);
   const image = request.method === "HEAD" ? await env.BUCKET.head(pathname) : await env.BUCKET.get(pathname);
-  return image ? new Response(image.body ?? null, { headers: { ...privateHeaders, "Content-Type": "image/jpeg" } })
+  return image ? new Response(image.body ?? null, { headers: { ...privateHeaders, "Cache-Control": "private, max-age=31536000, immutable", "Content-Type": "image/jpeg" } })
     : new Response(null, { status: 404, headers: privateHeaders });
 }
 

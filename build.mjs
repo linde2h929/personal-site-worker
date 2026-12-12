@@ -1,16 +1,8 @@
 import { mkdir, readFile, copyFile, readdir, rm } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { build } from "esbuild";
-
-const [css, placeholder, navigation, viewer, homeImageEditor, about] = await Promise.all([
-  readFile("assets/site.css", "utf8"),
-  readFile("assets/home-placeholder.svg", "utf8"),
-  readFile("assets/navigation.js", "utf8"),
-  readFile("assets/resume-viewer.js", "utf8"),
-  readFile("assets/home-image-editor.js", "utf8"),
-  readFile("assets/about.js", "utf8"),
-]);
+import { createHash } from "node:crypto";
+import { build, transform } from "esbuild";
 
 const directory = "node_modules/pdfjs-dist";
 const pdfVersion = JSON.parse(await readFile(join(directory, "package.json"), "utf8")).version;
@@ -50,12 +42,20 @@ try {
   if (error.code !== "ENOENT") throw error;
   await rm(outputManifest, { force: true });
 }
+const siteAssets = {};
+for (const name of ["site.css", "navigation.js", "home-image-editor.js", "about.js", "resume-viewer.js", "favicon.svg"]) {
+  let code = await readFile(join("assets", name), "utf8");
+  if (name === "resume-viewer.js") code = `const enginePath = ${JSON.stringify(pdfAssetPrefix)};\n${code}`;
+  const loader = extname(name).slice(1);
+  if (loader !== "svg") {
+    ({ code } = await transform(code, { loader, minify: true, target: "es2022", charset: "utf8" }));
+  }
+  const hash = createHash("sha256").update(code).digest("hex").slice(0, 8);
+  const type = { css: "text/css; charset=utf-8", js: types[".js"], svg: "image/svg+xml" }[loader];
+  siteAssets[name] = { hash, type, gzip: gzipSync(code, { level: 9 }).toString("base64") };
+}
 const globals = {
-  cssSource: css, homePlaceholderSource: placeholder,
-  navigationSource: navigation,
-  homeImageEditorSource: homeImageEditor,
-  aboutSource: about,
-  resumeViewerSource: `const enginePath = ${JSON.stringify(pdfAssetPrefix)};\n${viewer}`,
+  siteAssets, homePlaceholderSource: await readFile("assets/home-placeholder.svg", "utf8"),
   pdfAssetPrefix, pdfAssets: pdf,
 };
 await build({

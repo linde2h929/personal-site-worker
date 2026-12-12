@@ -44,6 +44,14 @@
     const content = document.querySelector("main[data-site-page]");
     const links = document.querySelector(".header-links");
     if (!content || !links) throw new Error("Site layout is unavailable");
+    // Only load the known, versioned modules declared by the destination page.
+    await Promise.all(Array.from(document.head.querySelectorAll('script[type="module"][src]'), script => {
+      const src = script.getAttribute("src");
+      if (!/^\/static\/(?:about|resume-viewer|home-image-editor)\.js\?v=[a-f0-9]{8}$/.test(src)) {
+        throw new Error("Unexpected page module");
+      }
+      return import(src);
+    }));
     return { document, content, links };
   }
 
@@ -66,6 +74,9 @@
     main.replaceChildren(...page.content.childNodes);
     loadShortcutIcons();
     document.title = page.document.title;
+    const metadata = 'meta[name="robots"], meta[name="description"], meta[property^="og:"], meta[name="twitter:card"]';
+    for (const meta of document.head.querySelectorAll(metadata)) meta.remove();
+    document.head.append(...page.document.head.querySelectorAll(metadata));
     document.body.className = page.document.body.className;
   }
 
@@ -200,7 +211,7 @@
     updateBulkControls(records);
   }
 
-  function formProblem(form, details) {
+  function formProblem(form, details, field) {
     let feedback = form.querySelector("[data-workspace-problem]");
     if (!feedback) {
       feedback = document.createElement("p");
@@ -210,6 +221,13 @@
       form.prepend(feedback);
     }
     feedback.textContent = details;
+    feedback.tabIndex = -1;
+    if (field) {
+      feedback.id = "form-error";
+      field.setAttribute("aria-invalid", "true");
+      field.setAttribute("aria-describedby", [field.getAttribute("aria-describedby"), feedback.id].filter(Boolean).join(" "));
+    }
+    feedback.focus();
   }
 
   function applyMutation(page, destination, notice, settings) {
@@ -239,6 +257,32 @@
     }
   }
 
+  async function prepareCover(fields, file) {
+    if (file.size > 5 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      throw new Error("Invalid cover");
+    }
+    const image = await createImageBitmap(file);
+    try {
+      const width = Math.min(image.width, image.height * 1.6);
+      const height = width / 1.6;
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+      for (const [name, limit] of [["cover", 1200], ["thumbnail", 480]]) {
+        canvas.width = Math.max(1, Math.round(Math.min(width, limit)));
+        canvas.height = Math.max(1, Math.round(canvas.width / 1.6));
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, (image.width - width) / 2, (image.height - height) / 2,
+          width, height, 0, 0, canvas.width, canvas.height);
+        const jpeg = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", .85));
+        if (jpeg?.type !== "image/jpeg") throw new Error("JPEG conversion failed");
+        fields.set(name, jpeg, name + ".jpg");
+      }
+    } finally {
+      image.close();
+    }
+  }
+
   async function submitWorkspace(form, button) {
     if (writing) {
       if (!form.hasAttribute("aria-busy")) formProblem(form, "正在处理上一项，请稍候。");
@@ -251,8 +295,24 @@
     const fields = new FormData(form);
     if (button?.name && !button.disabled) fields.append(button.name, button.value);
     form.querySelector("[data-workspace-problem]")?.remove();
+    for (const field of form.querySelectorAll('[aria-describedby~="form-error"]')) {
+      field.removeAttribute("aria-invalid");
+      const help = field.getAttribute("aria-describedby").replace("form-error", "").trim();
+      if (help) field.setAttribute("aria-describedby", help);
+      else field.removeAttribute("aria-describedby");
+    }
     form.setAttribute("aria-busy", "true");
     try {
+      const cover = fields.get("cover");
+      if (cover instanceof File && cover.size) {
+        try {
+          await prepareCover(fields, cover);
+        } catch {
+          if (stillHere()) formProblem(form, "无法处理封面，请选择不超过 5 MB 的 JPG、PNG 或 WebP 图片。", form.elements.cover);
+          return;
+        }
+        if (!stillHere()) return;
+      }
       const response = await fetch(form.action, {
         method: "POST", body: form.enctype === "multipart/form-data" ? fields : new URLSearchParams(fields),
         mode: "same-origin", credentials: "same-origin", cache: "no-store",
@@ -261,7 +321,8 @@
       if (response.status === 422) {
         const page = await readPage(response);
         const details = page.content.querySelector("[data-workspace-problem]")?.textContent;
-        if (stillHere()) formProblem(form, details ?? "请检查输入后重试。");
+        const invalid = page.content.querySelector('[aria-invalid="true"]');
+        if (stillHere()) formProblem(form, details ?? "请检查输入后重试。", invalid && form.elements.namedItem(invalid.name));
         return;
       }
       if (response.status === 401 || response.status === 403) {

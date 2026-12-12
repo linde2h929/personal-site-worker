@@ -1,4 +1,4 @@
-import { escape } from "./markup.mjs";
+import { fieldError, formError, escape } from "./markup.mjs";
 import { readUploadForm } from "./uploads.mjs";
 import { homeImageEditor, homeImageStatement } from "./home-image.mjs";
 import { aboutData, aboutEditor, aboutStatement } from "./about.mjs";
@@ -18,10 +18,10 @@ function settingsPage(document, value, problem, saved, imageVersion, about) {
     <section class="panel editor-card settings-card" aria-labelledby="display-name-title">
       <h2 id="display-name-title">显示名称</h2>
       <form action="${settingsPath}" method="post" enctype="multipart/form-data" class="stack-form" data-workspace-action data-workspace-settings>
-        ${problem ? `<p class="errorlist" role="alert" data-workspace-problem>${problem}</p>` : ""}
+        ${formError(problem)}
         ${saved ? '<p class="workspace-notice" role="status">显示名称已保存。</p>' : ""}
         <div class="form-field"><label for="display-name">站点显示名称</label>
-          <input name="display_name" id="display-name" value="${escape(value)}" required maxlength="${nameLimit}" aria-describedby="display-name-help">
+          <input name="display_name" id="display-name" value="${escape(value)}" required maxlength="${nameLimit}"${fieldError(problem, "display-name-help")}>
           <p id="display-name-help" class="item-meta">用于个人主页、页头和页脚等位置。最多 ${nameLimit} 个字符。</p>
         </div>
         <div class="form-actions"><button type="submit" class="button primary-button">保存显示名称</button></div>

@@ -158,6 +158,9 @@ test("projects retain the previous cover on failure and never expose other owner
   assert.equal((await call(cover, "b")).status, 404);
   assert.equal((await call(base + "1/edit/", "b", form)).status, 404);
   env.SITE_OWNER_ID = "a";
+  const versioned = await call(cover + "?v=" + first.revision, "a");
+  assert.equal(versioned.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal((await call(cover + "?v=stale", "a")).status, 404);
   const image = await call(cover, "a");
   assert.equal(image.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
@@ -322,4 +325,78 @@ test("bulk deletion is scoped to the selected records, owner and task filter", a
   assert.equal(database.prepare("SELECT count(*) AS total FROM bookmarks").get().total, 2);
   await call(linksRoute, "a", { selected: JSON.stringify([latest.id, latest.selection_key]) });
   assert.equal(database.prepare("SELECT name FROM bookmarks").get().name, "keep");
+});
+
+test("home metadata is escaped, login is noindex and only current home images are cached", async () => {
+  const { env, call, database } = setup();
+  database.exec(`INSERT INTO home_images VALUES ('owner', 'photo');
+    INSERT INTO about_settings (owner, intro, cards, revision) VALUES ('owner', 'Hello "world" <b>', '[]', 'v1');`);
+  env.BUCKET = { get: async () => ({ body: "jpeg" }) };
+  const home = await (await call("/", "owner")).text();
+  for (const name of ["description", "og:description"]) {
+    assert.ok(home.includes(`"${name}" content="Hello &quot;world&quot; &lt;b&gt;"`));
+  }
+  assert.match(home, /property="og:title" content="个人主页 · 示例站主"/);
+  assert.match(home, /property="og:type" content="website"/);
+  assert.ok(home.includes(`property="og:image" content="${origin}/home-image/?v=photo"`));
+  assert.match(home, /name="twitter:card" content="summary_large_image"/);
+  assert.doesNotMatch(home, /noindex/);
+  const guest = await (await call("/")).text();
+  assert.match(guest, /name="description"/);
+  assert.doesNotMatch(guest, /Hello|photo/);
+  assert.match(await (await call("/workspace/")).text(), /name="robots" content="noindex"/);
+  const image = await call("/home-image/?v=photo", "owner");
+  assert.equal(image.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal((await call("/home-image/?v=old", "owner")).headers.get("cache-control"), "private, no-store");
+});
+
+test("422 errors describe only the failed input and keep existing help", async () => {
+  const { call } = setup();
+  for (const [route, fields, name, help] of [
+    ["links/new", { name: "test", url: "javascript:bad" }, "url"],
+    ["tasks/new", { title: "task", due_on: "2025-02-30" }, "due_on"],
+    ["settings", { display_name: " " }, "display_name", "display-name-help "],
+    ["projects/new", { title: "demo", description: " " }, "description"],
+  ]) {
+    const body = new FormData();
+    for (const [key, value] of Object.entries(fields)) body.set(key, value);
+    const response = await call("/workspace/" + route + "/", "owner", body);
+    assert.equal(response.status, 422);
+    const html = await response.text();
+    assert.match(html, /id="form-error" tabindex="-1" role="alert"/);
+    assert.equal(html.split('aria-invalid="true"').length, 2);
+    assert.match(html, new RegExp(`name="${name}"[^>]*aria-invalid="true" aria-describedby="${help ?? ""}form-error"`));
+  }
+});
+
+test("paired cover uploads serve the thumbnail separately and clean up both files on replacement", async () => {
+  const { env, call, database } = setup();
+  const files = new Map();
+  env.BUCKET = {
+    put: (key, bytes) => files.set(key, bytes),
+    get: key => ({ body: files.get(key) }),
+    delete: key => files.delete(key),
+  };
+  const form = new FormData();
+  form.set("title", "Example");
+  form.set("visible", "1");
+  form.set("description", "Demo");
+  const jpeg = size => new Blob([Uint8Array.of(255, 216, 255), new Uint8Array(size), Uint8Array.of(255, 217)], { type: "image/jpeg" });
+  form.set("cover", jpeg(100), "cover.jpg");
+  form.set("thumbnail", jpeg(20), "thumbnail.jpg");
+  assert.equal((await call("/workspace/projects/new/", "owner", form)).status, 303);
+  const { revision } = database.prepare("SELECT revision FROM projects").get();
+  const url = "/projects/1/cover/?v=" + revision;
+  assert.equal((await (await call(url, "owner")).arrayBuffer()).byteLength, 105);
+  const thumb = await call(url + "&size=small", "owner");
+  assert.equal(thumb.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal((await thumb.arrayBuffer()).byteLength, 25);
+  assert.match(await (await call("/", "owner")).text(), /&amp;size=small/);
+  assert.doesNotMatch(await (await call("/projects/1/", "owner")).text(), /size=small/);
+  const keys = [...files.keys()];
+  assert.equal(keys.length, 2);
+  form.set("revision", revision);
+  assert.equal((await call("/workspace/projects/1/edit/", "owner", form)).status, 303);
+  assert.ok(keys.every(key => !files.has(key)));
+  assert.equal(files.size, 2);
 });

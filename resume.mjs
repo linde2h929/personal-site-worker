@@ -21,7 +21,7 @@ function resumePage(document, current, problem, status) {
           <form action="${uploadPath}" method="post" enctype="multipart/form-data" data-resume-upload>
             <label class="button ${current ? "outline-button" : "primary-button"} resume-file">
               <span>${upload}</span>
-              <input type="file" name="resume" accept="application/pdf,.pdf" required>
+              <input type="file" name="resume" accept="application/pdf,.pdf" required${problem ? ' aria-invalid="true" aria-describedby="resume-error"' : ""}>
             </label>
             <span class="resume-upload-status" role="status"></span>
             <noscript><button type="submit" class="button primary-button">提交 PDF</button></noscript>
@@ -29,7 +29,7 @@ function resumePage(document, current, problem, status) {
           ${current ? `<a class="button primary-button" href="${filePath}?download=1" download>下载 PDF</a>` : ""}
         </div>
       </div>
-      ${problem ? `<p class="resume-error" role="alert">${problem}</p>` : ""}
+      ${problem ? `<p id="resume-error" tabindex="-1" class="resume-error" role="alert">${problem}</p>` : ""}
       ${current ? `<resume-preview class="resume-preview" data-url="${filePath}">
         <p class="resume-note" data-preview-status role="status" hidden>正在加载简历…</p>
         <div class="resume-pages" data-preview-pages></div>
@@ -37,7 +37,7 @@ function resumePage(document, current, problem, status) {
       </resume-preview>` : `<div class="panel resume-empty">
         <h2>上传简历 PDF</h2><p>从设备中选择一份不超过 8 MB 的 PDF，上传后会在这里显示。</p>
       </div>`}
-    </section>`, { status });
+    </section>`, { status, resume: true });
 }
 
 async function validatePdf(bytes) {

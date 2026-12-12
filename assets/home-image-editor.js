@@ -174,6 +174,12 @@ class HomeImageEditor extends HTMLElement {
         throw new Error("网络连接中断。请刷新站点设置确认当前图片，或稍后重试。");
       });
       const data = response.headers.get("content-type")?.startsWith("application/json") ? await response.json() : null;
+      if (response.status === 422) {
+        this.message(data?.error ?? "请重新选择图片。", true);
+        this.feedback.tabIndex = -1;
+        this.feedback.focus();
+        return;
+      }
       if (!response.ok || !data?.url) throw new Error(data?.error ?? "未能确认保存结果，请刷新设置页后查看。");
       this.current.src = data.url;
       this.form.elements.version.value = data.version;

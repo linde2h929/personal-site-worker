@@ -14,3 +14,12 @@ export function webUrl(value) {
     return "";
   }
 }
+
+export function fieldError(invalid, help = "") {
+  const ids = [help, invalid && "form-error"].filter(Boolean).join(" ");
+  return (invalid ? ' aria-invalid="true"' : "") + (ids ? ` aria-describedby="${ids}"` : "");
+}
+
+export function formError(problem) {
+  return problem ? `<p class="errorlist" id="form-error" tabindex="-1" role="alert" data-workspace-problem>${escape(problem)}</p>` : "";
+}

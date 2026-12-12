@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -78,6 +79,51 @@ test("local HTTP startup, persistent workspace and isolated data directories", {
   }
 
   await start(first);
+  await t.test("built pages select scripts and version every minified asset by its delivered content", async () => {
+    const urls = new Set();
+    for (const [path, modules] of [
+      ["/", ["about"]], ["/workspace/", []], ["/resume/", ["resume-viewer"]],
+      ["/workspace/settings/", ["home-image-editor", "about"]],
+    ]) {
+      const html = await (await get(path)).text();
+      const sources = Array.from(html.matchAll(/<script [^>]*src="([^"]+)"/g), match => match[1]);
+      assert.deepEqual(sources.map(src => src.split("?")[0]), ["navigation", ...modules].map(name => "/static/" + name + ".js"));
+      for (const src of sources) urls.add(src);
+      for (const [, href] of html.matchAll(/<link rel="(?:stylesheet|icon)"[^>]* href="([^"]+)"/g)) urls.add(href);
+      if (path !== "/") assert.match(html, /name="robots" content="noindex"/);
+    }
+    assert.equal(urls.size, 6);
+    for (const src of urls) {
+      const response = await get(src, { headers: { "Accept-Encoding": "br, gzip" } });
+      assert.equal(response.headers.get("content-encoding"), "gzip");
+      assert.equal(response.headers.get("vary"), "Accept-Encoding");
+      assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      const content = Buffer.from(await response.arrayBuffer());
+      const hash = createHash("sha256").update(content).digest("hex").slice(0, 8);
+      assert.ok(src.endsWith("?v=" + hash), src);
+      const plain = await get(src, { headers: { "Accept-Encoding": "gzip;q=0, *;q=1" } });
+      assert.equal(plain.headers.get("content-encoding"), null);
+      assert.deepEqual(Buffer.from(await plain.arrayBuffer()), content);
+    }
+  });
+
+  await t.test("versioned PDF engine, Chinese CMap and standard fonts survive compression", async () => {
+    const root = new URL("../node_modules/pdfjs-dist/", import.meta.url);
+    const { version } = JSON.parse(await readFile(new URL("package.json", root)));
+    for (const name of ["pdf.mjs", "pdf.worker.mjs", "cmaps/UniGB-UCS2-H.bcmap", "standard_fonts/LiberationSans-Regular.ttf"]) {
+      const path = `/static/pdfjs/${version}/${name}`;
+      const response = await get(path, { headers: { "Accept-Encoding": "gzip" } });
+      assert.equal(response.headers.get("cache-control"), "private, max-age=31536000, immutable");
+      if (name.endsWith(".mjs")) assert.equal(response.headers.get("content-encoding"), "gzip");
+      const source = name.endsWith(".mjs") ? "legacy/build/" + name.replace(".mjs", ".min.mjs") : name;
+      const expected = await readFile(new URL(source, root));
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
+      const plain = await get(path, { headers: { "Accept-Encoding": "identity" } });
+      assert.equal(plain.headers.get("content-encoding"), null);
+      assert.deepEqual(Buffer.from(await plain.arrayBuffer()), expected);
+    }
+  });
+
   await pageMatches("/workspace/tasks/", /目前没有未完成的待办/);
   await pageMatches("/workspace/links/", /还没有常用链接/);
   assert.equal((await get("/resume/document.pdf")).status, 404);
