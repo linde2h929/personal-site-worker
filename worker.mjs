@@ -1,5 +1,5 @@
 import { handleResume, isResumePath } from "./resume.mjs";
-import { escape, webUrl } from "./markup.mjs";
+import { fieldError, formError, escape, webUrl } from "./markup.mjs";
 import { handleProjects, portfolio, projectDetail, readCover } from "./projects.mjs";
 import { defaultName, handleSettings, readDisplayName } from "./settings.mjs";
 import { aboutData, aboutSection, aboutStatement, defaultAbout, saveAbout } from "./about.mjs";
@@ -49,7 +49,17 @@ function bookmarkShortcut(row, className = "") {
       : ""}</span><span class="shortcut-name">${name}</span></a>`;
 }
 
-function renderPage(name, local, title, body, { privatePage = false, module = "", status = 200 } = {}) {
+function assetUrl(name) {
+  // Source-level tests run without the build banner.
+  return typeof siteAssets === "undefined" ? `/static/${name}` : `/static/${name}?v=${siteAssets[name].hash}`;
+}
+
+function renderPage(name, local, origin, title, body, {
+  privatePage = false, module = "", status = 200, homepage = false, resume = false, publicMeta,
+} = {}) {
+  const scripts = module === "settings" ? ["home-image-editor", "about"] :
+    homepage ? ["about"] : resume ? ["resume-viewer"] : [];
+  const description = publicMeta && escape(Array.from(publicMeta.description.replace(/\s+/g, " ").trim() || title).slice(0, 160).join(""));
   const safeName = escape(name);
   const initial = new Intl.Segmenter().segment(name)[Symbol.iterator]().next().value?.segment ?? "站";
   const navigation = privatePage
@@ -62,13 +72,18 @@ function renderPage(name, local, title, body, { privatePage = false, module = ""
     ? `<div class="workspace wrap"><nav class="workspace-nav" aria-label="工作台导航">${workspaceTabs}</nav>${body}</div>`
     : body;
   return new Response(`<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f5f7fa"><title>${escape(title)} · ${safeName}</title>
-<style>${initialBackground}</style><link rel="stylesheet" href="/static/site.css?v=1.8.0">
-<script defer src="/static/navigation.js?v=1.8.0"></script>
-<script type="module" src="/static/home-image-editor.js?v=1.6.0"></script>
-<script type="module" src="/static/about.js?v=1.7.10"></script>
-<script type="module" src="/static/resume-viewer.js?v=1.3.0"></script></head>
+${publicMeta ? `<meta name="description" content="${description}">
+<meta property="og:title" content="${escape(title)} · ${safeName}">
+<meta property="og:description" content="${description}">
+<meta property="og:type" content="website">
+<meta property="og:image" content="${escape(new URL(publicMeta.image, origin).href)}">
+<meta name="twitter:card" content="summary_large_image">` : '<meta name="robots" content="noindex">'}
+<link rel="icon" type="image/svg+xml" href="${assetUrl("favicon.svg")}">
+<style>${initialBackground}</style><link rel="stylesheet" href="${assetUrl("site.css")}">
+<script defer src="${assetUrl("navigation.js")}"></script>
+${scripts.map(script => `<script type="module" src="${assetUrl(script + ".js")}"></script>`).join("")}</head>
 <body class="${privatePage ? "app-page" : "public-page"}"${local ? " data-local-site" : ""}>
 <a class="skip-link" href="#main">跳至主要内容</a>
 <header class="site-header"><nav class="header-inner" aria-label="主导航">
@@ -143,7 +158,8 @@ async function home(env, owner, name, document) {
         </div></div>
       <figure class="portrait-card"><img src="${homeImageUrl(imageVersion)}" width="${imageWidth}" height="${imageHeight}" alt="${imageVersion ? `${escape(name)}的首页图片` : ""}" fetchpriority="high"></figure>
     </section>${owner ? homeOverview(pending, recent, bookmarks, unavailable) : ""}
-    ${aboutSection(about)}${portfolio(projects, Boolean(owner), unavailable)}`);
+    ${aboutSection(about)}${portfolio(projects, Boolean(owner), unavailable)}`,
+  { homepage: true, publicMeta: { description: about.intro, image: homeImageUrl(imageVersion) } });
 }
 
 function days(value) {
@@ -289,12 +305,12 @@ async function recordList(db, owner, key, completed, document) {
   { privatePage: true, module: key });
 }
 
-function editor(document, key, action, row = {}, problem = "", keepCompleted = false) {
+function editor(document, key, action, row = {}, problem = "", keepCompleted = false, invalidField = "") {
   const module = modules[key];
   const heading = `${action === "new" ? "添加" : action === "edit" ? "编辑" : "删除"}${module.itemLabel}`;
   const base = `/workspace/${key}/${row.completed || keepCompleted ? "?status=completed" : ""}`;
   const field = (name, label, type, attrs = "") => `<div class="form-field"><label for="${name}">${label}</label>
-    <input id="${name}" name="${name}" type="${type}" value="${escape(row[name])}" ${attrs}></div>`;
+    <input id="${name}" name="${name}" type="${type}" value="${escape(row[name])}"${fieldError(name === invalidField)} ${attrs}></div>`;
   const fields = key === "tasks"
     ? field("title", "标题", "text", "required maxlength=160") + field("due_on", "截止日期", "date")
     : field("name", "名称", "text", "required maxlength=100") +
@@ -302,7 +318,7 @@ function editor(document, key, action, row = {}, problem = "", keepCompleted = f
   const deleting = action === "delete";
   return document(heading, `<div class="editor"><a class="text-link back-link" href="${base}">返回${module.label}</a>
     <section class="panel editor-card"><h1>${heading}</h1><form method="post" class="stack-form" data-workspace-action${keepCompleted ? ' data-workspace-notice="已添加待办，可在「未完成」中查看。"' : ""}>
-      ${problem ? `<p class="errorlist" role="alert" data-workspace-problem>${escape(problem)}</p>` : ""}
+      ${formError(problem)}
       ${deleting ? `<p>确定删除「${escape(row.name ?? row.title)}」吗？</p>` : fields}
       <div class="form-actions"><button type="submit" class="button ${deleting ? "danger-button" : "primary-button"}">
         ${deleting ? "确认删除" : "保存"}</button><a class="button soft-button" href="${base}">取消</a></div>
@@ -355,10 +371,11 @@ async function writeRecord(db, request, key, action, owner, id, record, keepComp
   const [main, extra] = module.fields.map(name => values[name]);
   const secondary = key === "links" ? webUrl(extra) : extra;
   let error = "";
-  if (!main || main.length > (key === "links" ? 100 : 160)) error = `请输入有效的${key === "links" ? "名称" : "标题"}。`;
+  const invalidMain = !main || main.length > (key === "links" ? 100 : 160);
+  if (invalidMain) error = `请输入有效的${key === "links" ? "名称" : "标题"}。`;
   else if (key === "links" && (!secondary || secondary.length > 2048)) error = "请输入有效的 HTTP 或 HTTPS 网址。";
   else if (key === "tasks" && extra && !validDate(extra)) error = "请输入有效的截止日期。";
-  if (error) return editor(document, key, action, { ...record, ...values }, error, keepCompleted);
+  if (error) return editor(document, key, action, { ...record, ...values }, error, keepCompleted, module.fields[invalidMain ? 0 : 1]);
   const [first, second] = module.fields;
   if (action === "new") {
     await db.prepare(`INSERT INTO ${module.table} (owner, ${first}, ${second}, selection_key) VALUES (?, ?, ?, ?)`)
@@ -396,38 +413,51 @@ async function deleteSelected(db, request, key, owner, completed, message) {
   return redirect(`/workspace/${key}/${tasks && completed ? "?status=completed" : ""}`);
 }
 
+function acceptsGzip(request) {
+  let wildcard = false;
+  for (const item of (request.headers.get("Accept-Encoding") ?? "").toLowerCase().split(",")) {
+    const [coding, quality = "1"] = item.trim().split(/\s*;\s*q\s*=\s*/);
+    if (coding === "gzip") return Number(quality) > 0;
+    if (coding === "*") wildcard = Number(quality) > 0;
+  }
+  return wildcard;
+}
+
+function assetResponse(request, type, compressed, base64, policy) {
+  const gzip = compressed && acceptsGzip(request);
+  const headers = { ...policy, "Content-Type": type, Vary: "Accept-Encoding" };
+  if (gzip) headers["Content-Encoding"] = "gzip";
+  if (request.method === "HEAD") return new Response(null, { headers });
+  const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+  const body = compressed && !gzip ? new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")) : bytes;
+  return new Response(body, { headers, encodeBody: "manual" });
+}
+
+// Homepage visibility alone has never granted visitor access.
+function publicProject(env, id) {
+  return Boolean(env.SITE_OWNER_ID) && env.LOCAL_MODE !== true &&
+    typeof env.PUBLIC_PROJECT_IDS === "string" &&
+    env.PUBLIC_PROJECT_IDS.split(",").some(value => value.trim() === id);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
     const read = request.method === "GET" || request.method === "HEAD";
-    if (read && path === "/static/site.css") {
-      return new Response(cssSource, { headers: { ...staticHeaders, "Content-Type": "text/css; charset=utf-8" } });
-    }
-    if (read && path === "/static/navigation.js") {
-      return new Response(navigationSource, { headers: { ...staticHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
-    }
-    if (read && path === "/static/home-image-editor.js") {
-      return new Response(homeImageEditorSource, { headers: { ...staticHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
-    }
-    if (read && path === "/static/about.js") {
-      return new Response(aboutSource, { headers: { ...staticHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
-    }
-    if (read && path === "/static/resume-viewer.js") {
-      return new Response(resumeViewerSource, { headers: { ...staticHeaders, "Content-Type": "text/javascript; charset=utf-8" } });
+    if (read && path.startsWith("/static/") && typeof siteAssets !== "undefined" && Object.hasOwn(siteAssets, path.slice(8))) {
+      const asset = siteAssets[path.slice(8)];
+      const policy = url.searchParams.get("v") === asset.hash ? staticHeaders : { ...securityHeaders, "Cache-Control": "no-cache" };
+      return assetResponse(request, asset.type, true, asset.gzip, policy);
     }
     if (read && path.startsWith("/static/pdfjs/")) {
       if (!path.startsWith(pdfAssetPrefix)) return new Response(null, { status: 404 });
       const name = path.slice(pdfAssetPrefix.length);
       if (!Object.hasOwn(pdfAssets, name)) return new Response(null, { status: 404 });
       const [type, compressed, base64] = pdfAssets[name];
-      const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
-      const body = compressed ? new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")) : bytes;
-      return new Response(body, {
-        headers: {
-          ...securityHeaders, "Content-Type": type, "Cache-Control": "private, max-age=3600",
-          "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'",
-        },
+      return assetResponse(request, type, compressed, base64, {
+        ...securityHeaders, "Cache-Control": "private, max-age=31536000, immutable",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'",
       });
     }
     if (read && path === "/static/img/home-placeholder.svg") {
@@ -449,7 +479,9 @@ export default {
     const cover = /^\/projects\/([1-9]\d*)\/cover\/$/.exec(path);
     if (cover) {
       try {
-        return await readCover(request, env, allowed ? owner : null, Number(cover[1]));
+        const visitorAccess = !allowed && publicProject(env, cover[1]);
+        return await readCover(request, env, allowed ? owner : visitorAccess ? env.SITE_OWNER_ID : null,
+          Number(cover[1]), visitorAccess);
       } catch (error) {
         console.error("Project cover unavailable", error?.name);
         return new Response(null, { status: 503, headers: { "Cache-Control": "private, no-store" } });
@@ -465,17 +497,18 @@ export default {
         settingsAvailable = false;
       }
     }
-    const document = renderPage.bind(null, name, local);
+    const document = renderPage.bind(null, name, local, url.origin);
     const message = renderMessage.bind(null, document);
     if (read && path === "/") return home(env, allowed ? owner : null, name, document);
     const detail = /^\/projects\/([1-9]\d*)\/$/.exec(path);
     if (detail) {
-      if (!owner) return message(401, "登录后查看作品", "请使用你的 ChatGPT 账号登录。",
+      const isPublic = publicProject(env, detail[1]);
+      if (!isPublic && !owner) return message(401, "登录后查看作品", "请使用你的 ChatGPT 账号登录。",
         `/signin-with-chatgpt?return_to=${encodeURIComponent(path)}`);
-      if (!allowed) return message(403, "无法访问作品", "请使用站主账号访问。");
+      if (!isPublic && !allowed) return message(403, "无法访问作品", "请使用站主账号访问。");
       if (!read) return new Response(null, { status: 405, headers: { Allow: "GET, HEAD", "Cache-Control": "private, no-store" } });
       try {
-        return await projectDetail(env.DB, owner, Number(detail[1]), { document, message });
+        return await projectDetail(env.DB, isPublic ? env.SITE_OWNER_ID : owner, Number(detail[1]), { document, message, isPublic });
       } catch (error) {
         console.error("Project detail unavailable", error?.name);
         return message(503, "作品暂不可用", "请稍后重试。");

@@ -176,6 +176,7 @@ class AboutEditor extends HTMLElement {
   async save() {
     if (this.saving) return;
     const draft = this.read();
+    let invalid = false;
     this.saving = true;
     this.form.inert = true;
     // Keep the status region available while the form is locked.
@@ -188,6 +189,7 @@ class AboutEditor extends HTMLElement {
       });
       const saved = response.headers.get("content-type")?.startsWith("application/json") ? await response.json() : null;
       if (!response.ok || !saved?.revision) {
+        invalid = response.status === 422;
         this.status.textContent = saved?.error ?? "保存失败，草稿已保留。";
         return;
       }
@@ -199,7 +201,10 @@ class AboutEditor extends HTMLElement {
     } finally {
       this.saving = false;
       this.form.inert = false;
-      if (this.isConnected) this.form.elements.intro.focus({ preventScroll: true });
+      if (invalid) {
+        this.status.tabIndex = -1;
+        this.status.focus();
+      } else if (this.isConnected) this.form.elements.intro.focus({ preventScroll: true });
     }
   }
 }

@@ -158,6 +158,9 @@ test("projects retain the previous cover on failure and never expose other owner
   assert.equal((await call(cover, "b")).status, 404);
   assert.equal((await call(base + "1/edit/", "b", form)).status, 404);
   env.SITE_OWNER_ID = "a";
+  const versioned = await call(cover + "?v=" + first.revision, "a");
+  assert.equal(versioned.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal((await call(cover + "?v=stale", "a")).status, 404);
   const image = await call(cover, "a");
   assert.equal(image.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
@@ -192,6 +195,8 @@ test("project details keep the same record and respect owner and visibility", as
   const home = await (await call("/", "owner")).text();
   assert.ok(home.includes(`href="${detail}"`));
   const old = await (await call(detail, "owner")).text();
+  assert.match(old, /name="robots" content="noindex"/);
+  assert.doesNotMatch(old, /<meta (?:name="description"|property="og:)/);
   assert.match(old, /<h1>旧作品<\/h1>.*\s+.*旧简介/);
   assert.match(old, /href="\/#projects">返回我的作品/);
   assert.doesNotMatch(old, /<h2>背景|<h2>我做了什么|<h2>结果|源码链接|演示链接/);
@@ -221,7 +226,9 @@ test("project details keep the same record and respect owner and visibility", as
   for (const account of [undefined, "visitor"]) {
     const blocked = await call(detail, account);
     assert.equal(blocked.status, account ? 403 : 401);
-    assert.doesNotMatch(await blocked.text(), /旧作品|实际结果/);
+    const denied = await blocked.text();
+    assert.match(denied, /name="robots" content="noindex"/);
+    assert.doesNotMatch(denied, /旧作品|实际结果|property="og:/);
     assert.equal((await call(cover, account)).status, 401);
   }
   const revision = () => database.prepare("SELECT revision FROM projects").get().revision;
@@ -322,4 +329,112 @@ test("bulk deletion is scoped to the selected records, owner and task filter", a
   assert.equal(database.prepare("SELECT count(*) AS total FROM bookmarks").get().total, 2);
   await call(linksRoute, "a", { selected: JSON.stringify([latest.id, latest.selection_key]) });
   assert.equal(database.prepare("SELECT name FROM bookmarks").get().name, "keep");
+});
+
+test("home metadata is escaped, login is noindex and only current home images are cached", async () => {
+  const { env, call, database } = setup();
+  database.exec(`INSERT INTO home_images VALUES ('owner', 'photo');
+    INSERT INTO about_settings (owner, intro, cards, revision) VALUES ('owner', 'Hello "world" <b>', '[]', 'v1');`);
+  env.BUCKET = { get: async () => ({ body: "jpeg" }) };
+  const home = await (await call("/", "owner")).text();
+  for (const name of ["description", "og:description"]) {
+    assert.ok(home.includes(`"${name}" content="Hello &quot;world&quot; &lt;b&gt;"`));
+  }
+  assert.match(home, /property="og:title" content="个人主页 · 示例站主"/);
+  assert.match(home, /property="og:type" content="website"/);
+  assert.ok(home.includes(`property="og:image" content="${origin}/home-image/?v=photo"`));
+  assert.match(home, /name="twitter:card" content="summary_large_image"/);
+  assert.doesNotMatch(home, /noindex/);
+  const guest = await (await call("/")).text();
+  assert.match(guest, /name="description"/);
+  assert.doesNotMatch(guest, /Hello|photo/);
+  assert.match(await (await call("/workspace/")).text(), /name="robots" content="noindex"/);
+  const image = await call("/home-image/?v=photo", "owner");
+  assert.equal(image.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal((await call("/home-image/?v=old", "owner")).headers.get("cache-control"), "private, no-store");
+});
+
+test("422 errors describe only the failed input and keep existing help", async () => {
+  const { call } = setup();
+  for (const [route, fields, name, help] of [
+    ["links/new", { name: "test", url: "javascript:bad" }, "url"],
+    ["tasks/new", { title: "task", due_on: "2025-02-30" }, "due_on"],
+    ["settings", { display_name: " " }, "display_name", "display-name-help "],
+    ["projects/new", { title: "demo", description: " " }, "description"],
+  ]) {
+    const body = new FormData();
+    for (const [key, value] of Object.entries(fields)) body.set(key, value);
+    const response = await call("/workspace/" + route + "/", "owner", body);
+    assert.equal(response.status, 422);
+    const html = await response.text();
+    assert.match(html, /id="form-error" tabindex="-1" role="alert"/);
+    assert.equal(html.split('aria-invalid="true"').length, 2);
+    assert.match(html, new RegExp(`name="${name}"[^>]*aria-invalid="true" aria-describedby="${help ?? ""}form-error"`));
+  }
+});
+
+test("paired cover uploads serve the thumbnail separately and clean up both files on replacement", async () => {
+  const { env, call, database } = setup();
+  const files = new Map();
+  env.BUCKET = {
+    put: (key, bytes) => files.set(key, bytes),
+    get: key => ({ body: files.get(key) }),
+    delete: key => files.delete(key),
+  };
+  const form = new FormData();
+  form.set("title", "Example");
+  form.set("visible", "1");
+  form.set("description", "Demo");
+  const jpeg = size => new Blob([Uint8Array.of(255, 216, 255), new Uint8Array(size), Uint8Array.of(255, 217)], { type: "image/jpeg" });
+  form.set("cover", jpeg(100), "cover.jpg");
+  form.set("thumbnail", jpeg(20), "thumbnail.jpg");
+  assert.equal((await call("/workspace/projects/new/", "owner", form)).status, 303);
+  const { revision } = database.prepare("SELECT revision FROM projects").get();
+  const url = "/projects/1/cover/?v=" + revision;
+  assert.equal((await (await call(url, "owner")).arrayBuffer()).byteLength, 105);
+  const thumb = await call(url + "&size=small", "owner");
+  assert.equal(thumb.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal((await thumb.arrayBuffer()).byteLength, 25);
+  assert.match(await (await call("/", "owner")).text(), /&amp;size=small/);
+  assert.doesNotMatch(await (await call("/projects/1/", "owner")).text(), /size=small/);
+  const keys = [...files.keys()];
+  assert.equal(keys.length, 2);
+  form.set("revision", revision);
+  assert.equal((await call("/workspace/projects/1/edit/", "owner", form)).status, 303);
+  assert.ok(keys.every(key => !files.has(key)));
+  assert.equal(files.size, 2);
+});
+
+test("only explicitly public, visible projects expose metadata to visitors", async () => {
+  const { env, call, database } = setup();
+  env.PUBLIC_PROJECT_IDS = "1, 3, 4";
+  env.BUCKET = { get: () => ({ body: "cover" }) };
+  database.exec(`INSERT INTO projects (id, owner, title, description, revision, cover_key, cover_type, visible) VALUES
+    (1, 'owner', '作品 <A>', '简介 "测试" & 更多', 'version', 'image', 'image/jpeg', 1),
+    (2, 'owner', '私有', '私有简介', 'v2', 'private', 'image/jpeg', 1),
+    (3, 'owner', '已下架', '未发布', 'v3', 'hidden', 'image/jpeg', 0),
+    (4, 'visitor', '其他账号', '未授权', 'v4', 'other', 'image/jpeg', 1)`);
+  for (const user of [undefined, "visitor", "owner"]) {
+    const page = await call("/projects/1/", user);
+    assert.equal(page.status, 200);
+    const head = (await page.text()).split("</head>")[0];
+    assert.match(head, /name="description" content="简介 &quot;测试&quot; &amp; 更多"/);
+    assert.match(head, /property="og:title" content="作品 &lt;A&gt;/);
+    assert.match(head, /property="og:description" content="简介 &quot;测试&quot; &amp; 更多"/);
+    assert.match(head, /property="og:type" content="website"/);
+    assert.ok(head.includes(`property="og:image" content="${origin}/projects/1/cover/?v=version"`));
+    assert.doesNotMatch(head, /noindex|about\.js/);
+    assert.equal((await call("/projects/1/cover/?v=version", user)).status, 200);
+  }
+  for (const id of [2, 3, 4]) {
+    const page = await call(`/projects/${id}/`);
+    assert.notEqual(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /name="robots" content="noindex"/);
+    assert.doesNotMatch(html, /property="og:|私有简介|未发布|未授权/);
+    assert.notEqual((await call(`/projects/${id}/cover/`)).status, 200);
+  }
+  assert.match(await (await call("/projects/2/", "owner")).text(), /name="robots" content="noindex"/);
+  delete env.SITE_OWNER_ID;
+  assert.equal((await call("/projects/1/")).status, 401);
 });
