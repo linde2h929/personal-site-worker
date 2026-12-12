@@ -55,11 +55,11 @@ function assetUrl(name) {
 }
 
 function renderPage(name, local, origin, title, body, {
-  privatePage = false, module = "", status = 200, homepage, resume = false,
+  privatePage = false, module = "", status = 200, homepage = false, resume = false, publicMeta,
 } = {}) {
   const scripts = module === "settings" ? ["home-image-editor", "about"] :
     homepage ? ["about"] : resume ? ["resume-viewer"] : [];
-  const description = homepage && escape(Array.from(homepage.intro.replace(/\s+/g, " ").trim() || title).slice(0, 160).join(""));
+  const description = publicMeta && escape(Array.from(publicMeta.description.replace(/\s+/g, " ").trim() || title).slice(0, 160).join(""));
   const safeName = escape(name);
   const initial = new Intl.Segmenter().segment(name)[Symbol.iterator]().next().value?.segment ?? "站";
   const navigation = privatePage
@@ -74,11 +74,11 @@ function renderPage(name, local, origin, title, body, {
   return new Response(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f5f7fa"><title>${escape(title)} · ${safeName}</title>
-${homepage ? `<meta name="description" content="${description}">
+${publicMeta ? `<meta name="description" content="${description}">
 <meta property="og:title" content="${escape(title)} · ${safeName}">
 <meta property="og:description" content="${description}">
 <meta property="og:type" content="website">
-<meta property="og:image" content="${escape(new URL(homepage.image, origin).href)}">
+<meta property="og:image" content="${escape(new URL(publicMeta.image, origin).href)}">
 <meta name="twitter:card" content="summary_large_image">` : '<meta name="robots" content="noindex">'}
 <link rel="icon" type="image/svg+xml" href="${assetUrl("favicon.svg")}">
 <style>${initialBackground}</style><link rel="stylesheet" href="${assetUrl("site.css")}">
@@ -159,7 +159,7 @@ async function home(env, owner, name, document) {
       <figure class="portrait-card"><img src="${homeImageUrl(imageVersion)}" width="${imageWidth}" height="${imageHeight}" alt="${imageVersion ? `${escape(name)}的首页图片` : ""}" fetchpriority="high"></figure>
     </section>${owner ? homeOverview(pending, recent, bookmarks, unavailable) : ""}
     ${aboutSection(about)}${portfolio(projects, Boolean(owner), unavailable)}`,
-  { homepage: { intro: about.intro, image: homeImageUrl(imageVersion) } });
+  { homepage: true, publicMeta: { description: about.intro, image: homeImageUrl(imageVersion) } });
 }
 
 function days(value) {
@@ -433,6 +433,13 @@ function assetResponse(request, type, compressed, base64, policy) {
   return new Response(body, { headers, encodeBody: "manual" });
 }
 
+// Homepage visibility alone has never granted visitor access.
+function publicProject(env, id) {
+  return Boolean(env.SITE_OWNER_ID) && env.LOCAL_MODE !== true &&
+    typeof env.PUBLIC_PROJECT_IDS === "string" &&
+    env.PUBLIC_PROJECT_IDS.split(",").some(value => value.trim() === id);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -472,7 +479,9 @@ export default {
     const cover = /^\/projects\/([1-9]\d*)\/cover\/$/.exec(path);
     if (cover) {
       try {
-        return await readCover(request, env, allowed ? owner : null, Number(cover[1]));
+        const visitorAccess = !allowed && publicProject(env, cover[1]);
+        return await readCover(request, env, allowed ? owner : visitorAccess ? env.SITE_OWNER_ID : null,
+          Number(cover[1]), visitorAccess);
       } catch (error) {
         console.error("Project cover unavailable", error?.name);
         return new Response(null, { status: 503, headers: { "Cache-Control": "private, no-store" } });
@@ -493,12 +502,13 @@ export default {
     if (read && path === "/") return home(env, allowed ? owner : null, name, document);
     const detail = /^\/projects\/([1-9]\d*)\/$/.exec(path);
     if (detail) {
-      if (!owner) return message(401, "登录后查看作品", "请使用你的 ChatGPT 账号登录。",
+      const isPublic = publicProject(env, detail[1]);
+      if (!isPublic && !owner) return message(401, "登录后查看作品", "请使用你的 ChatGPT 账号登录。",
         `/signin-with-chatgpt?return_to=${encodeURIComponent(path)}`);
-      if (!allowed) return message(403, "无法访问作品", "请使用站主账号访问。");
+      if (!isPublic && !allowed) return message(403, "无法访问作品", "请使用站主账号访问。");
       if (!read) return new Response(null, { status: 405, headers: { Allow: "GET, HEAD", "Cache-Control": "private, no-store" } });
       try {
-        return await projectDetail(env.DB, owner, Number(detail[1]), { document, message });
+        return await projectDetail(env.DB, isPublic ? env.SITE_OWNER_ID : owner, Number(detail[1]), { document, message, isPublic });
       } catch (error) {
         console.error("Project detail unavailable", error?.name);
         return message(503, "作品暂不可用", "请稍后重试。");

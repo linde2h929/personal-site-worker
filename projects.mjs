@@ -37,7 +37,7 @@ export function portfolio(rows, canManage, unavailable) {
   </section>`;
 }
 
-export async function projectDetail(db, owner, id, { document, message }) {
+export async function projectDetail(db, owner, id, { document, message, isPublic = false }) {
   const project = Number.isSafeInteger(id) && await db.prepare("SELECT * FROM projects WHERE owner = ? AND id = ? AND visible = 1")
     .bind(owner, id).first();
   if (!project) return message(404, "作品不存在", "请从首页的我的作品进入。");
@@ -52,7 +52,12 @@ export async function projectDetail(db, owner, id, { document, message }) {
       ${project.cover_key ? `<img class="project-detail-cover" width="1200" height="750" src="${coverUrl(project)}" alt="作品封面">` : ""}
       ${detailFields.map(([key, label]) => details[key] ? `<section><h2>${label}</h2><p>${escape(details[key])}</p></section>` : "").join("")}
       ${links.length ? `<div class="form-actions">${links.join("")}</div>` : ""}
-    </div></article></section>`);
+    </div></article></section>`, {
+    publicMeta: isPublic ? {
+      description: project.description,
+      image: project.cover_key ? coverUrl(project) : "/static/img/home-placeholder.svg",
+    } : undefined,
+  });
 }
 
 function listPage(rows, document) {
@@ -241,15 +246,15 @@ export async function handleProjects(request, env, owner, { document, message, r
   return affected(result) === 1 ? redirect(workspace) : message(409, "作品已更新", "请重新打开作品管理后重试。");
 }
 
-export async function readCover(request, env, owner, id) {
+export async function readCover(request, env, owner, id, visitorAccess = false) {
   const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
   if (!owner) return new Response(null, { status: 401, headers });
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response(null, { status: 405, headers: { ...headers, Allow: "GET, HEAD" } });
   }
   if (!Number.isSafeInteger(id)) return new Response(null, { status: 404, headers });
-  const project = await env.DB.prepare("SELECT cover_key, cover_type, revision FROM projects WHERE owner = ? AND id = ?").bind(owner, id).first();
-  if (!project?.cover_key) return new Response(null, { status: 404, headers });
+  const project = await env.DB.prepare("SELECT cover_key, cover_type, revision, visible FROM projects WHERE owner = ? AND id = ?").bind(owner, id).first();
+  if (!project?.cover_key || (visitorAccess && !project.visible)) return new Response(null, { status: 404, headers });
   const params = new URL(request.url).searchParams;
   if (params.has("v") && params.get("v") !== project.revision) {
     return new Response(null, { status: 404, headers });
