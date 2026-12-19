@@ -153,9 +153,87 @@ async function exercise(t, browser, origin, width, height) {
     await check(false);
   });
 
+  await t.test("reselecting the visible filter during Back keeps the URL and controls in sync", async () => {
+    await page.goto("/");
+    await press(listLink);
+    await page.waitForURL(tasks);
+    await hold(page, origin + "/", async ready => {
+      await page.goBack();
+      await ready;
+      await press(".status-nav a:first-child");
+    });
+    assert.equal(page.url(), origin + tasks);
+    const toggle = `[aria-label="完成 ${a}"]`;
+    await press(toggle);
+    await page.locator(toggle).waitFor({ state: "detached" });
+    const done = await context.request.get(tasks + "?status=completed");
+    assert.ok((await done.text()).includes(a));
+  });
+
+  await t.test("a stale delete confirmation cannot remove a renamed task", async () => {
+    const title = `待改名-${width}`;
+    const renamed = `新名称-${width}`;
+    await create(title);
+    await page.goto(tasks);
+    await press(`[aria-label="删除 ${title}"]`);
+    await page.locator(".editor").waitFor();
+    const other = await context.newPage();
+    await other.goto(tasks);
+    await other.getByLabel(`编辑 ${title}`, { exact: true }).click();
+    await other.locator("#title").fill(renamed);
+    await other.locator(".editor button").click();
+    await other.waitForURL(tasks);
+    await other.getByText(renamed, { exact: true }).waitFor();
+    await other.close();
+    const response = page.waitForResponse(r => r.request().method() === "POST");
+    await press(".editor button");
+    assert.equal((await response).status(), 409);
+    await page.getByRole("alert").waitFor();
+    await page.goto(tasks);
+    await page.getByText(renamed, { exact: true }).waitFor();
+  });
+
+  await t.test("query parameters do not reset scroll when toggling a summary task", async () => {
+    const title = `来源测试-${width}`;
+    await create(title);
+    const done = `[aria-label="重新打开 ${title}"]`;
+    const open = `[aria-label="完成 ${title}"]`;
+    for (const path of ["/?ref=share", "/workspace/?ref=share"]) {
+      await page.goto(path);
+      await page.locator(open).evaluate(el => el.scrollIntoView({ block: "center" }));
+      const position = await page.evaluate(() => scrollY);
+      if (mobile || path.startsWith("/?")) assert.ok(position > 0);
+      await press(open);
+      await page.locator(done).waitFor();
+      assert.equal(await page.evaluate(() => scrollY), position);
+      await press(done);
+      await page.locator(open).waitFor();
+      assert.equal(await page.evaluate(() => scrollY), position);
+      assert.equal(page.url(), origin + path);
+    }
+  });
+
+  await t.test("a second toggle blocked during submission is clearly marked for retry", async () => {
+    const first = `连续操作一-${width}`;
+    const second = `连续操作二-${width}`;
+    await create(first);
+    await create(second);
+    await page.goto("/");
+    await hold(page, "**/tasks/*/status/**", async ready => {
+      await press(`[aria-label="完成 ${first}"]`);
+      await ready;
+      await press(`[aria-label="完成 ${second}"]`);
+    });
+    await page.getByLabel(`重新打开 ${first}`, { exact: true }).waitFor();
+    assert.match(await page.getByRole("alert").innerText(), /未提交/);
+    await press(`[aria-label="完成 ${second}"]`);
+    await page.getByLabel(`重新打开 ${second}`, { exact: true }).waitFor();
+    assert.equal(await page.getByRole("alert").count(), 0);
+  });
+
   await t.test("edit and delete retain list scroll without a document reload", async () => {
     for (let i = 0; i < 24; i++) await create(`条目${width}-${i}`);
-    await page.goto(tasks);
+    await page.goto(tasks + "?status=pending");
     const edit = `[aria-label="编辑 条目${width}-12"]`;
     const row = page.locator(edit);
     await row.evaluate(link => link.scrollIntoView({ block: "center" }));

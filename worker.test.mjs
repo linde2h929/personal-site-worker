@@ -338,6 +338,43 @@ test("old task and bookmark forms cannot write to a replacement with a recycled 
   }
 });
 
+test("an intervening edit protects updated tasks and links from stale single and bulk actions", async () => {
+  for (const [key, table, original, update] of [
+    ["tasks", "tasks", { title: "before" }, { title: "after" }],
+    ["links", "bookmarks", { name: "link", url: "before.example" }, { name: "link", url: "after.example" }],
+  ]) {
+    const { call, database } = setup("a");
+    const base = `/workspace/${key}/`;
+    const post = (path, fields) => call(base + path, "a", fields);
+    const read = () => database.prepare(`SELECT * FROM ${table} WHERE id = 1`).get();
+    assert.equal((await post("new/", original)).status, 303);
+    const selected = JSON.stringify([1, read().selection_key]);
+    const edit = await target(call, base + "1/edit/");
+    const remove = await target(call, base + "1/delete/");
+    const toggle = key === "tasks" && await target(call, base);
+    assert.equal((await post("1/edit/", { ...update, record: edit })).status, 303);
+    const current = read();
+    assert.equal((await post("1/edit/", { ...original, record: edit })).status, 409);
+    assert.equal((await post("1/delete/", { record: remove })).status, 409);
+    if (toggle) assert.equal((await post("1/status/", { record: toggle, completed: "1" })).status, 409);
+    await post("bulk-delete/", { selected });
+    assert.deepEqual(read(), current);
+    const fresh = await target(call, base + "1/delete/");
+    assert.equal((await post("1/delete/", { record: fresh })).status, 303);
+  }
+});
+
+test("a completion invalidates a pending delete confirmation", async () => {
+  const { call, database } = setup("a");
+  const base = "/workspace/tasks/";
+  await call(base + "new/", "a", { title: "pending" });
+  const record = await target(call, base + "1/delete/");
+  const toggle = await target(call, base);
+  assert.equal((await call(base + "1/status/", "a", { record: toggle, completed: "1" })).status, 303);
+  assert.equal((await call(base + "1/delete/", "a", { record })).status, 409);
+  assert.equal(database.prepare("SELECT completed FROM tasks WHERE id = 1").get().completed, 1);
+});
+
 test("legacy records remain editable and identity is checked in the write itself", async () => {
   const { call, database, env } = setup("a");
   database.exec("INSERT INTO tasks (owner, title) VALUES ('a', 'legacy')");
@@ -345,7 +382,7 @@ test("legacy records remain editable and identity is checked in the write itself
   const record = await target(call, path);
   assert.equal((await call(path, "a", { record, title: "updated" })).status, 303);
   // Simulate another tab replacing the row between the SELECT and UPDATE.
-  const fields = new URLSearchParams({ record, title: "stale" });
+  const fields = new URLSearchParams({ record: await target(call, path), title: "stale" });
   const request = new Request(origin + path, { method: "POST", body: fields,
     headers: { Origin: origin, "oai-authenticated-user-id": "a" } });
   const parse = request.formData.bind(request);

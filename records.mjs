@@ -45,8 +45,9 @@ async function writeRecord(db, request, { key, action, owner, record, keepComple
   const form = await request.formData().catch(() => null);
   if (!form) return message(400, "无效表单", "请刷新页面后重试。");
   const conflict = () => message(409, "记录已变更", "请刷新列表后重试。");
-  // SQLite may reuse a deleted row's id. Match its identity again inside the
-  // write, including for legacy rows whose selection_key is NULL.
+  // Treat selection_key as a revision. Rotate it in the same statement that
+  // checks it, so stale forms and bulk selections cannot affect newer data.
+  // IS also matches legacy NULL keys on the first update.
   if (record && form.get("record") !== recordTarget(key, record, action)) return conflict();
   const identity = "owner = ? AND id = ? AND selection_key IS ?";
   const bindings = record ? [owner, record.id, record.selection_key] : [];
@@ -58,8 +59,8 @@ async function writeRecord(db, request, { key, action, owner, record, keepComple
   if (action === "status") {
     const value = form.get("completed");
     if (value !== "0" && value !== "1") return message(400, "无效状态", "请选择有效的待办状态。");
-    const result = await db.prepare(`UPDATE tasks SET completed = ?, completed_at = ? WHERE ${identity}`)
-      .bind(Number(value), value === "1" ? new Date().toISOString() : null, ...bindings).run();
+    const result = await db.prepare(`UPDATE tasks SET completed = ?, completed_at = ?, selection_key = ? WHERE ${identity}`)
+      .bind(Number(value), value === "1" ? new Date().toISOString() : null, crypto.randomUUID(), ...bindings).run();
     if (!changed(result)) return conflict();
     const source = new URL(request.url).searchParams.get("from");
     if (source === "overview") return redirect("/workspace/");
@@ -83,8 +84,8 @@ async function writeRecord(db, request, { key, action, owner, record, keepComple
     await db.prepare(`INSERT INTO ${module.table} (owner, ${first}, ${second}, selection_key) VALUES (?, ?, ?, ?)`)
       .bind(owner, main, secondary || null, crypto.randomUUID()).run();
   } else {
-    const result = await db.prepare(`UPDATE ${module.table} SET ${first} = ?, ${second} = ? WHERE ${identity}`)
-      .bind(main, secondary || null, ...bindings).run();
+    const result = await db.prepare(`UPDATE ${module.table} SET ${first} = ?, ${second} = ?, selection_key = ? WHERE ${identity}`)
+      .bind(main, secondary || null, crypto.randomUUID(), ...bindings).run();
     if (!changed(result)) return conflict();
   }
   return redirect(record?.completed || keepCompleted ? completedPage : base);

@@ -19,6 +19,11 @@ function samePage(left, right) {
 }
 
 function listKey(url) {
+  // Match the server's filters. Form redirects drop unrelated query parameters.
+  if (url.pathname === "/workspace/tasks/") {
+    return url.pathname + (url.searchParams.get("status") === "completed" ? "?status=completed" : "");
+  }
+  if (["/", "/workspace/", "/workspace/links/"].includes(url.pathname)) return url.pathname;
   return url.pathname + url.search;
 }
 
@@ -65,10 +70,12 @@ function hashTarget(url) {
 }
 
 function showLocation(url, fromHistory, newContent) {
-  if (fromHistory) {
+  // Back/Forward changes the address before its page loads. A click can
+  // cancel that load and return to the page still visible on screen.
+  if (fromHistory || location.href === url.href) {
     entry = history.state?.siteEntry ?? crypto.randomUUID();
     if (!history.state?.siteEntry) history.replaceState({ ...history.state, siteEntry: entry }, "");
-  } else if (shown.href !== url.href) {
+  } else {
     entry = crypto.randomUUID();
     history.pushState({ siteEntry: entry }, "", url);
   }
@@ -139,7 +146,7 @@ function applyMutation(page, destination, notice, settings) {
   if (!next && !(settings && page.content.querySelector("[data-workspace-settings]"))) {
     throw new Error("Updated content is unavailable");
   }
-  if (current && samePage(shown, destination)) {
+  if (current && listKey(shown) === listKey(destination)) {
     const position = scrollPosition();
     syncList(current, next);
     window.scrollTo(position.x, position.y);
@@ -169,7 +176,7 @@ document.addEventListener("submit", event => {
   // leaves the DOM. Ignore input to that editor until the new page is ready.
   if (!samePage(new URL(location.href), shown)) return;
   if (submission) {
-    if (!form.hasAttribute("aria-busy")) formProblem(form, "正在处理上一项，请稍候。");
+    if (!form.hasAttribute("aria-busy")) formProblem(form, "本次未提交，请稍后重试。");
     return;
   }
 

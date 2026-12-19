@@ -139,14 +139,16 @@ test("local HTTP startup, persistent workspace and isolated data directories", {
     const html = await (await get(path)).text();
     return html.match(/name="record" value="([^"]+)"/)[1];
   }
-  const record = await recordTarget("/workspace/tasks/");
+  const pending = "/workspace/tasks/";
   const toggle = "/workspace/tasks/1/status/";
   const completed = "/workspace/tasks/?status=completed";
+  const record = await recordTarget(pending);
   assert.equal((await post(toggle, { record, completed: "1" })).status, 303);
   await pageMatches(completed, new RegExp(task));
-  assert.equal((await post(toggle, { record, completed: "0" })).status, 303);
-  await pageMatches("/workspace/tasks/", new RegExp(task));
-  assert.equal((await post(toggle, { record, completed: "1" })).status, 303);
+  assert.equal((await post(toggle, { record, completed: "0" })).status, 409);
+  assert.equal((await post(toggle, { record: await recordTarget(completed), completed: "0" })).status, 303);
+  await pageMatches(pending, new RegExp(task));
+  assert.equal((await post(toggle, { record: await recordTarget(pending), completed: "1" })).status, 303);
 
   assert.equal((await post("/workspace/links/new/", { name: "旧快链", url: "https://example.com" })).status, 303);
   const edit = "/workspace/links/1/edit/";
