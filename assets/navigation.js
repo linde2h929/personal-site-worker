@@ -7,6 +7,7 @@
   let entry = history.state?.siteEntry ?? crypto.randomUUID();
   let pending;
   let writing = false;
+  let listWrite;
   let revision = 0;
 
   history.replaceState({ ...history.state, siteEntry: entry }, "");
@@ -126,23 +127,28 @@
   }
 
   async function visit(url, fromHistory = false) {
-    pending?.abort();
+    // A cancelled visit may have superseded the update for the visible page.
+    const refresh = pending?.afterWrite;
+    pending?.controller.abort();
     pending = undefined;
     clearLoading();
     savePosition();
 
-    if (samePage(url, shown)) {
+    if (!refresh && samePage(url, shown)) {
       showLocation(url, fromHistory, false);
       return;
     }
 
     revision++;
     const controller = new AbortController();
-    pending = controller;
+    pending = { controller, url, fromHistory, afterWrite: refresh || Boolean(listWrite) };
     root.setAttribute("data-site-loading", "");
     main.setAttribute("aria-busy", "true");
 
     try {
+      // Read the destination only after the server has handled the form.
+      if (listWrite) await listWrite;
+      if (controller.signal.aborted) return;
       const response = await fetch(url, {
         mode: "same-origin", credentials: "same-origin", cache: "no-store",
         redirect: "error", signal: controller.signal,
@@ -158,7 +164,7 @@
         else location.assign(url);
       }
     } finally {
-      if (pending === controller) {
+      if (pending?.controller === controller) {
         pending = undefined;
         clearLoading();
       }
@@ -313,10 +319,17 @@
         }
         if (!stillHere()) return;
       }
-      const response = await fetch(form.action, {
+      const request = fetch(form.action, {
         method: "POST", body: form.enctype === "multipart/form-data" ? fields : new URLSearchParams(fields),
         mode: "same-origin", credentials: "same-origin", cache: "no-store",
       });
+      if (/^\/workspace\/(tasks|links)\//.test(new URL(form.action).pathname)) {
+        // Let navigation continue on failure. The form handles the original rejection below.
+        listWrite = request.catch(() => {});
+        // Restart a read that may already contain the pre-submit list.
+        if (pending) void visit(pending.url, pending.fromHistory);
+      }
+      const response = await request;
       if (!stillHere()) return;
       if (response.status === 422) {
         const page = await readPage(response);
@@ -348,6 +361,7 @@
       if (stillHere()) formProblem(form, "暂时无法确认操作结果，请先查看列表再决定是否重试。");
     } finally {
       form.removeAttribute("aria-busy");
+      listWrite = undefined;
       writing = false;
     }
   }
