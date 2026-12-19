@@ -91,7 +91,7 @@ function editor(document, project, values = project ?? { visible: true }, proble
   return document(title, `
     <div class="editor"><a class="text-link back-link" href="${workspace}">返回作品管理</a>
       <section class="panel editor-card project-editor"><h1>${title}</h1>
-        <form method="post" enctype="multipart/form-data" class="stack-form" data-workspace-action>
+        <form action="${workspace}${project ? project.id + "/edit/" : "new/"}" method="post" enctype="multipart/form-data" class="stack-form" data-workspace-action>
           ${formError(problem)}
           ${project ? `<input type="hidden" name="revision" value="${escape(project.revision)}">` : ""}
           <div class="form-field"><label for="project-title">标题</label>

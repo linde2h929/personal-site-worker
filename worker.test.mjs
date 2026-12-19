@@ -244,6 +244,13 @@ test("project details keep the same record and respect owner and visibility", as
   assert.match(await (await call(detail, "owner")).text(), /实际结果/);
 });
 
+async function target(call, path, owner = "a") {
+  const html = await (await call(path, owner)).text();
+  const match = html.match(/name="record" value="([^"]+)"/);
+  assert.ok(match, path);
+  return match[1];
+}
+
 test("link add, edit, escaping, record ownership and deletion", async () => {
   const { env, call } = setup("a");
   const path = "/workspace/links/";
@@ -254,9 +261,9 @@ test("link add, edit, escaping, record ownership and deletion", async () => {
   assert.doesNotMatch(await (await call(path, "b")).text(), /docs\.example/);
   assert.equal((await call(path + "1/edit/", "b", { name: "x", url: "a.example" })).status, 404);
   env.SITE_OWNER_ID = "a";
-  assert.equal((await call(path + "1/edit/", "a", { name: "文档", url: "a.example" })).status, 303);
+  assert.equal((await call(path + "1/edit/", "a", { record: await target(call, path + "1/edit/"), name: "文档", url: "a.example" })).status, 303);
   assert.match(await (await call("/workspace/", "a")).text(), /文档/);
-  assert.equal((await call(path + "1/delete/", "a", {})).status, 303);
+  assert.equal((await call(path + "1/delete/", "a", { record: await target(call, path + "1/delete/") })).status, 303);
   assert.doesNotMatch(await (await call(path, "a")).text(), /a\.example/);
 });
 
@@ -269,13 +276,13 @@ test("task order, completion, reopening, update and deletion", async () => {
   const list = await (await call(path, "a")).text();
   assert.ok(list.indexOf("Dated") < list.indexOf("No date"));
   assert.equal((await call(path + "2/status/", "a")).status, 405);
-  assert.equal((await call(path + "2/status/", "a", { completed: "1" })).status, 303);
+  assert.equal((await call(path + "2/status/", "a", { record: await target(call, path), completed: "1" })).status, 303);
   assert.doesNotMatch(await (await call(path, "a")).text(), /Dated/);
   assert.match(await (await call(path + "?status=completed", "a")).text(), /Dated/);
-  assert.equal((await call(path + "2/status/", "a", { completed: "0" })).status, 303);
-  assert.equal((await call(path + "2/edit/", "a", { title: "Updated" })).status, 303);
+  assert.equal((await call(path + "2/status/", "a", { record: await target(call, path + "?status=completed"), completed: "0" })).status, 303);
+  assert.equal((await call(path + "2/edit/", "a", { record: await target(call, path + "2/edit/"), title: "Updated" })).status, 303);
   assert.match(await (await call(path, "a")).text(), /Updated/);
-  assert.equal((await call(path + "2/delete/", "a", {})).status, 303);
+  assert.equal((await call(path + "2/delete/", "a", { record: await target(call, path + "2/delete/") })).status, 303);
   assert.doesNotMatch(await (await call(path, "a")).text(), /Updated/);
 });
 
@@ -289,16 +296,65 @@ test("task completion and undo are shared by home, overview and full list", asyn
   const undo = new RegExp("aria-label=\"重新打开 " + item);
   for (const [source, page] of [["home", "/"], ["overview", "/workspace/"]]) {
     assert.match(await (await call(page, "owner")).text(), complete);
-    assert.equal((await call(state + "?from=" + source, "owner", { completed: "1" })).headers.get("location"), page);
+    assert.equal((await call(state + "?from=" + source, "owner", { record: await target(call, page, "owner"), completed: "1" })).headers.get("location"), page);
     for (const path of ["/", "/workspace/", "/workspace/tasks/?status=completed"]) {
       assert.match(await (await call(path, "owner")).text(), undo);
     }
     assert.doesNotMatch(await (await call("/workspace/tasks/", "owner")).text(), complete);
-    assert.equal((await call(state + "?from=" + source, "owner", { completed: "0" })).headers.get("location"), page);
+    assert.equal((await call(state + "?from=" + source, "owner", { record: await target(call, page, "owner"), completed: "0" })).headers.get("location"), page);
     for (const path of ["/", "/workspace/", "/workspace/tasks/"]) {
       assert.match(await (await call(path, "owner")).text(), complete);
     }
   }
+});
+
+test("old task and bookmark forms cannot write to a replacement with a recycled id", async () => {
+  for (const [key, table, original, replacement] of [
+    ["tasks", "tasks", { title: "old" }, { title: "new" }],
+    ["links", "bookmarks", { name: "old", url: "old.example" }, { name: "new", url: "new.example" }],
+  ]) {
+    const { call, database, env } = setup("a");
+    const base = `/workspace/${key}/`;
+    const post = (path, fields) => call(base + path, "a", fields);
+    await post("new/", original);
+    const edit = await target(call, base + "1/edit/");
+    const remove = await target(call, base + "1/delete/");
+    const toggle = key === "tasks" && await target(call, base);
+    const empty = new Request(origin + base + "1/delete/", {
+      method: "POST", headers: { Origin: origin, "oai-authenticated-user-id": "a" },
+    });
+    assert.equal((await worker.fetch(empty, env)).status, 400);
+    assert.equal((await post("1/delete/", {})).status, 409);
+    assert.equal((await post("1/delete/", { record: edit })).status, 409);
+    assert.equal((await post("1/delete/", { record: remove })).status, 303);
+    assert.equal((await post("new/", replacement)).status, 303);
+    const read = () => database.prepare(`SELECT * FROM ${table} WHERE id = 1`).get();
+    const current = read();
+    assert.ok(current);
+    assert.equal((await post("1/delete/", { record: remove })).status, 409);
+    assert.equal((await post("1/edit/", { ...original, record: edit })).status, 409);
+    if (toggle) assert.equal((await post("1/status/", { record: toggle, completed: "1" })).status, 409);
+    assert.deepEqual(read(), current);
+  }
+});
+
+test("legacy records remain editable and identity is checked in the write itself", async () => {
+  const { call, database, env } = setup("a");
+  database.exec("INSERT INTO tasks (owner, title) VALUES ('a', 'legacy')");
+  const path = "/workspace/tasks/1/edit/";
+  const record = await target(call, path);
+  assert.equal((await call(path, "a", { record, title: "updated" })).status, 303);
+  // Simulate another tab replacing the row between the SELECT and UPDATE.
+  const fields = new URLSearchParams({ record, title: "stale" });
+  const request = new Request(origin + path, { method: "POST", body: fields,
+    headers: { Origin: origin, "oai-authenticated-user-id": "a" } });
+  const parse = request.formData.bind(request);
+  request.formData = () => {
+    database.exec("DELETE FROM tasks; INSERT INTO tasks (owner, title, selection_key) VALUES ('a', 'fresh', 'new-key')");
+    return parse();
+  };
+  assert.equal((await worker.fetch(request, env)).status, 409);
+  assert.equal(database.prepare("SELECT title FROM tasks").get().title, "fresh");
 });
 
 test("bulk deletion is scoped to the selected records, owner and task filter", async () => {

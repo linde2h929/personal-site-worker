@@ -135,16 +135,22 @@ test("local HTTP startup, persistent workspace and isolated data directories", {
   const task = "本机持久化待办";
   assert.equal((await post("/workspace/tasks/new/", { title: task })).status, 303);
   await pageMatches("/workspace/tasks/", new RegExp(task));
+  async function recordTarget(path) {
+    const html = await (await get(path)).text();
+    return html.match(/name="record" value="([^"]+)"/)[1];
+  }
+  const record = await recordTarget("/workspace/tasks/");
   const toggle = "/workspace/tasks/1/status/";
   const completed = "/workspace/tasks/?status=completed";
-  assert.equal((await post(toggle, { completed: "1" })).status, 303);
+  assert.equal((await post(toggle, { record, completed: "1" })).status, 303);
   await pageMatches(completed, new RegExp(task));
-  assert.equal((await post(toggle, { completed: "0" })).status, 303);
+  assert.equal((await post(toggle, { record, completed: "0" })).status, 303);
   await pageMatches("/workspace/tasks/", new RegExp(task));
-  assert.equal((await post(toggle, { completed: "1" })).status, 303);
+  assert.equal((await post(toggle, { record, completed: "1" })).status, 303);
 
   assert.equal((await post("/workspace/links/new/", { name: "旧快链", url: "https://example.com" })).status, 303);
-  assert.equal((await post("/workspace/links/1/edit/", { name: "更新快链", url: "https://example.org" })).status, 303);
+  const edit = "/workspace/links/1/edit/";
+  assert.equal((await post(edit, { record: await recordTarget(edit), name: "更新快链", url: "https://example.org" })).status, 303);
   await pageMatches("/workspace/links/", /更新快链/, { headers: { "oai-authenticated-user-id": "another-user" } });
 
   const pdf = await PDFDocument.create();
