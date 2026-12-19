@@ -44,11 +44,20 @@ try {
 }
 const siteAssets = {};
 for (const name of ["site.css", "navigation.js", "home-image-editor.js", "about.js", "resume-viewer.js", "favicon.svg"]) {
-  let code = await readFile(join("assets", name), "utf8");
-  if (name === "resume-viewer.js") code = `const enginePath = ${JSON.stringify(pdfAssetPrefix)};\n${code}`;
+  let code;
   const loader = extname(name).slice(1);
-  if (loader !== "svg") {
-    ({ code } = await transform(code, { loader, minify: true, target: "es2022", charset: "utf8" }));
+  if (name === "navigation.js") {
+    const result = await build({
+      entryPoints: [join("assets", name)], bundle: true, write: false, format: "iife",
+      minify: true, target: "es2022", charset: "utf8",
+    });
+    code = result.outputFiles[0].text;
+  } else {
+    code = await readFile(join("assets", name), "utf8");
+    if (name === "resume-viewer.js") code = `const enginePath = ${JSON.stringify(pdfAssetPrefix)};\n${code}`;
+    if (loader !== "svg") {
+      ({ code } = await transform(code, { loader, minify: true, target: "es2022", charset: "utf8" }));
+    }
   }
   const hash = createHash("sha256").update(code).digest("hex").slice(0, 8);
   const type = { css: "text/css; charset=utf-8", js: types[".js"], svg: "image/svg+xml" }[loader];

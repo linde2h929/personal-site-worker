@@ -49,6 +49,12 @@ npm.cmd run build
 
 构建产物位于 `dist/server/index.js`。测试覆盖 Worker 和本地模式，无需 Sites 账号或云资源。
 
+### 浏览器回归测试
+
+运行 `npm run test:browser`，测试会启动独立的本地服务和临时数据库，结束后自动清理。测试使用 Chromium，以 1440 × 900 和 390 × 844（触控模拟）检查多标签页确认删除、浏览器后退时按回车、读写顺序、滚动恢复和导航编辑。普通启动和 `npm test` 无需安装浏览器。
+
+可用环境变量 `CHROMIUM_PATH` 指定本机 Chromium 或 Chrome 的可执行文件。Linux 默认优先使用 `/usr/bin/chromium`。也可以先运行 `npx playwright-core install chromium`，使用 Playwright 下载的浏览器。
+
 ## 配置自己的 Sites 实例
 
 1. 创建自己的 Sites 项目，使用私有访问范围。复制 `.openai/hosting.example.json` 为 `.openai/hosting.json`，填写新项目的 ID。构建脚本会将本地托管配置复制到 `dist/.openai/`。实际配置已加入 Git 忽略规则。
@@ -60,10 +66,13 @@ npm.cmd run build
 
 | 路径 | 职责 |
 | --- | --- |
-| `worker.mjs` | 请求路由、首页、登录后的工作台和待办、导航操作 |
+| `worker.mjs` | 请求路由、访问控制、首页和工作台概览 |
+| `records.mjs`、`record-pages.mjs` | 待办和常用导航的数据读写、表单与列表渲染 |
 | `settings.mjs`、`about.mjs`、`home-image.mjs` | 显示名、关于我、首页图片 |
 | `projects.mjs`、`resume.mjs` | 作品和私有简历 |
-| `assets/` | CSS、浏览器交互代码和示例占位图 |
+| `assets/navigation.js`、`assets/page.js` | 站内跳转、滚动恢复、页面读取 |
+| `assets/workspace-forms.js`、`assets/workspace-list.js`、`assets/project-cover.js` | 表单提交、列表同步和批量操作、作品封面处理 |
+| `browser/workspace.mjs` | 桌面和手机宽度的浏览器回归测试 |
 | `drizzle/`、`*.test.mjs` | 数据库迁移和自动化测试 |
 | `local/` | 本机 HTTP 服务与 SQLite 存储 |
 

@@ -1,19 +1,14 @@
 import { handleResume, isResumePath } from "./resume.mjs";
-import { fieldError, formError, escape, webUrl } from "./markup.mjs";
+import { escape } from "./markup.mjs";
+import { bookmarkShortcut, recordLabels, summaryTaskRows } from "./record-pages.mjs";
+import { handleRecords, pendingTasks, recentTasks } from "./records.mjs";
 import { handleProjects, portfolio, projectDetail, readCover } from "./projects.mjs";
 import { defaultName, handleSettings, readDisplayName } from "./settings.mjs";
 import { aboutData, aboutSection, aboutStatement, defaultAbout, saveAbout } from "./about.mjs";
 import { homeImageStatement, homeImageUrl, imageHeight, imageWidth, saveHomeImage, serveHomeImage } from "./home-image.mjs";
 
 const modules = {
-  links: {
-    table: "bookmarks", label: "常用导航", itemLabel: "链接",
-    fields: ["name", "url"],
-  },
-  tasks: {
-    table: "tasks", label: "待办清单", itemLabel: "待办",
-    fields: ["title", "due_on"],
-  },
+  ...recordLabels,
   projects: { label: "作品管理" },
   settings: { label: "站点设置" },
 };
@@ -25,29 +20,6 @@ const securityHeaders = {
 };
 
 const staticHeaders = { ...securityHeaders, "Cache-Control": "public, max-age=31536000, immutable" };
-
-const localDomains = new Set(["alt", "arpa", "corp", "example", "home", "internal", "intranet", "invalid",
-  "lan", "local", "localdomain", "localhost", "onion", "private", "test"]);
-
-function bookmarkShortcut(row, className = "") {
-  const href = webUrl(row.url);
-  let icon = "";
-  if (href) {
-    const url = new URL(href);
-    const host = url.hostname.replace(/\.$/, "");
-    const suffix = host.split(".").at(-1);
-    if (url.protocol === "https:" && !url.port && host.includes(".") &&
-        /^(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(suffix) && !localDomains.has(suffix)) {
-      icon = `https://${host}/favicon.ico`;
-    }
-  }
-  const name = escape(row.name);
-  const initial = escape(Array.from(row.name.trim())[0] ?? "↗");
-  return `<a class="shortcut${className ? " " + className : ""}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" title="${name}">
-    <span class="shortcut-icon" aria-hidden="true"><span>${initial}</span>${icon
-      ? `<img data-shortcut-icon="${escape(icon)}" alt="" width="18" height="18" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
-      : ""}</span><span class="shortcut-name">${name}</span></a>`;
-}
 
 function assetUrl(name) {
   // Source-level tests run without the build banner.
@@ -162,48 +134,6 @@ async function home(env, owner, name, document) {
   { homepage: true, publicMeta: { description: about.intro, image: homeImageUrl(imageVersion) } });
 }
 
-function days(value) {
-  if (!value) return "";
-  const [year, month, day] = value.split("-");
-  return `<time datetime="${escape(value)}">${year}年${Number(month)}月${Number(day)}日</time>`;
-}
-
-function taskOrder() {
-  return "ORDER BY due_on IS NULL, due_on ASC, id DESC";
-}
-
-function pendingTasks(db, owner, limit) {
-  return db.prepare(`SELECT id, title, due_on, completed FROM tasks WHERE owner = ? AND completed = 0 ${taskOrder()} LIMIT ?`)
-    .bind(owner, limit);
-}
-
-function recentTasks(db, owner, limit) {
-  return db.prepare(`SELECT id, title, due_on, completed FROM tasks WHERE owner = ? AND completed = 1 AND completed_at IS NOT NULL
-    ORDER BY completed_at DESC, id DESC LIMIT ?`).bind(owner, limit);
-}
-
-function taskToggle(row, completed, source = "") {
-  return `<form class="task-toggle-form" action="/workspace/tasks/${row.id}/status/${source ? "?from=" + source : ""}"
-    method="post" data-workspace-action>
-    <button type="submit" class="task-toggle" name="completed" value="${completed ? 0 : 1}"
-      aria-pressed="${completed}" aria-label="${completed ? "重新打开" : "完成"} ${escape(row.title)}"
-      title="${completed ? "重新打开" : "标为完成"}"></button>
-    </form>`;
-}
-
-function summaryTaskRows(pending, recent, source) {
-  return [...pending, ...recent].map(row => {
-    const completed = Boolean(row.completed);
-    const signature = escape(JSON.stringify([row.title, row.due_on, completed]));
-    return `<li data-record-id="${row.id}" data-record-version="${signature}">
-      <div class="record-start">${taskToggle(row, completed, source)}
-        <div class="item-main"><span class="item-name${completed ? " completed-name" : ""}">${escape(row.title)}</span>
-          ${completed ? '<p class="item-meta">刚完成</p>' :
-            row.due_on ? `<p class="item-meta">${days(row.due_on)} 截止</p>` : ""}</div>
-      </div></li>`;
-  }).join("");
-}
-
 function dashboardTasks(pending, recent) {
   const rows = summaryTaskRows(pending, recent, "overview");
   return `<section class="panel dashboard-card dashboard-task-card" data-workspace-list>
@@ -241,90 +171,6 @@ async function dashboard(db, owner, document) {
       </section>`).join("")}</div>`, { privatePage: true });
 }
 
-function activePage(active) {
-  return active ? ' aria-current="page"' : "";
-}
-
-async function recordList(db, owner, key, completed, document) {
-  const module = modules[key];
-  const task = key === "tasks";
-  const base = `/workspace/${key}/`;
-  const filter = task && completed ? "?status=completed" : "";
-  const { results } = task
-    ? await db.prepare(`SELECT id, title, due_on, selection_key FROM tasks WHERE owner = ? AND completed = ? ${taskOrder()}`).bind(owner, Number(completed)).all()
-    : await db.prepare("SELECT id, name, url, selection_key FROM bookmarks WHERE owner = ? ORDER BY name, id").bind(owner).all();
-  const filters = task ? `<nav class="status-nav" aria-label="待办状态">
-    <a href="${base}"${activePage(!completed)}>未完成</a>
-    <a href="${base}?status=completed"${activePage(completed)}>已完成</a></nav>` : "";
-  const rows = results.map(row => {
-    const name = escape(task ? row.title : row.name);
-    const signature = escape(JSON.stringify([row.selection_key, ...(task ? [row.title, row.due_on] : [row.name, row.url])]));
-    const choice = escape(JSON.stringify([row.id, row.selection_key]));
-    const statusForm = task ? taskToggle(row, completed) : "";
-    const title = task ? `<span class="item-name${completed ? " completed-name" : ""}">${name}</span>
-      ${row.due_on ? `<p class="item-meta">${days(row.due_on)} 截止</p>` : ""}`
-      : `${bookmarkShortcut(row, "item-name")}<p class="item-meta bookmark-url">${escape(row.url)}</p>`;
-    return `<li data-record-id="${row.id}" data-record-version="${signature}">
-      <div class="record-start">
-        <input class="bulk-pick" type="checkbox" form="bulk-delete-form" name="selected" value="${choice}" aria-label="选择 ${name}">
-        ${statusForm}<div class="item-main">${title}</div>
-      </div><div class="item-actions">
-      <a href="${base}${row.id}/edit/" aria-label="编辑 ${name}">编辑</a>
-      <a class="danger-link" href="${base}${row.id}/delete/" aria-label="删除 ${name}">删除</a></div></li>`;
-  }).join("");
-  const empty = task ? (completed ? "还没有已完成的待办。" : "目前没有未完成的待办。") : "还没有常用链接。";
-  return document(module.label, `
-    <div data-workspace-records>
-      <div class="workspace-heading with-action records-heading">
-        <h1>${module.label}</h1>
-        <div class="record-controls">
-          <button type="button" class="button soft-button" data-bulk-toggle aria-expanded="false" aria-controls="bulk-controls"${rows ? "" : " disabled"}>批量删除</button>
-          <a class="button primary-button" href="${base}new/${filter}">添加${module.itemLabel}</a>
-        </div>
-      </div>
-      ${filters}
-      <div class="bulk-controls" id="bulk-controls" hidden>
-        <p data-bulk-count role="status">已选 0 项</p>
-        <button type="button" class="button danger-button" data-bulk-open disabled>删除所选</button>
-      </div>
-      <div class="panel list-panel" data-workspace-list>
-        <ul class="item-list"${rows ? "" : " hidden"}>${rows}</ul>
-        <p class="empty list-empty"${rows ? " hidden" : ""}>${empty}</p>
-      </div>
-      <dialog class="panel bulk-dialog" aria-labelledby="bulk-dialog-title">
-        <h2 id="bulk-dialog-title">确认批量删除</h2>
-        <p data-bulk-confirmation></p>
-        <form id="bulk-delete-form" action="${base}bulk-delete/${filter}" method="post" class="stack-form" data-workspace-action data-bulk-delete>
-          <div class="form-actions">
-            <button type="button" class="button soft-button" data-bulk-close autofocus>取消</button>
-            <button type="submit" class="button danger-button">确认删除</button>
-          </div>
-        </form>
-      </dialog>
-    </div>`,
-  { privatePage: true, module: key });
-}
-
-function editor(document, key, action, row = {}, problem = "", keepCompleted = false, invalidField = "") {
-  const module = modules[key];
-  const heading = `${action === "new" ? "添加" : action === "edit" ? "编辑" : "删除"}${module.itemLabel}`;
-  const base = `/workspace/${key}/${row.completed || keepCompleted ? "?status=completed" : ""}`;
-  const field = (name, label, type, attrs = "") => `<div class="form-field"><label for="${name}">${label}</label>
-    <input id="${name}" name="${name}" type="${type}" value="${escape(row[name])}"${fieldError(name === invalidField)} ${attrs}></div>`;
-  const fields = key === "tasks"
-    ? field("title", "标题", "text", "required maxlength=160") + field("due_on", "截止日期", "date")
-    : field("name", "名称", "text", "required maxlength=100") +
-      field("url", "网址", "text", 'required maxlength=2048 inputmode="url" placeholder="https://example.com"');
-  const deleting = action === "delete";
-  return document(heading, `<div class="editor"><a class="text-link back-link" href="${base}">返回${module.label}</a>
-    <section class="panel editor-card"><h1>${heading}</h1><form method="post" class="stack-form" data-workspace-action${keepCompleted ? ' data-workspace-notice="已添加待办，可在「未完成」中查看。"' : ""}>
-      ${formError(problem)}
-      ${deleting ? `<p>确定删除「${escape(row.name ?? row.title)}」吗？</p>` : fields}
-      <div class="form-actions"><button type="submit" class="button ${deleting ? "danger-button" : "primary-button"}">
-        ${deleting ? "确认删除" : "保存"}</button><a class="button soft-button" href="${base}">取消</a></div>
-    </form></section></div>`, { privatePage: true, module: key, status: problem ? 422 : 200 });
-}
-
 function renderMessage(document, status, title, description, link = "/") {
   return document(title, `<div class="wrap auth-shell"><section class="panel auth-card">
     <h1>${title}</h1><p class="muted">${description}</p>
@@ -334,83 +180,6 @@ function renderMessage(document, status, title, description, link = "/") {
 
 function redirect(location) {
   return new Response(null, { status: 303, headers: { Location: location, "Cache-Control": "no-store" } });
-}
-
-function validDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value);
-}
-
-async function writeRecord(db, request, key, action, owner, id, record, keepCompleted, { document, message }) {
-  const module = modules[key];
-  const base = `/workspace/${key}/`;
-  const completedPage = `${base}?status=completed`;
-  if (action === "delete") {
-    await db.prepare(`DELETE FROM ${module.table} WHERE owner = ? AND id = ?`).bind(owner, id).run();
-    return redirect(record.completed ? completedPage : base);
-  }
-  const form = await request.formData();
-  if (action === "status") {
-    const value = form.get("completed");
-    if (value !== "0" && value !== "1") return message(400, "无效状态", "请选择有效的待办状态。");
-    const result = await db.prepare("UPDATE tasks SET completed = ?, completed_at = ? WHERE owner = ? AND id = ?")
-      .bind(Number(value), value === "1" ? new Date().toISOString() : null, owner, id).run();
-    if (Number(result.meta?.changes ?? result.changes) === 0) {
-      return message(409, "待办未更新", "请刷新列表后重试。");
-    }
-    const source = new URL(request.url).searchParams.get("from");
-    if (source === "overview") return redirect("/workspace/");
-    if (source === "home") return redirect("/");
-    return redirect(value === "0" ? completedPage : base);
-  }
-  const values = Object.fromEntries(module.fields.map(name => {
-    const value = form.get(name);
-    return [name, typeof value === "string" ? value.trim() : ""];
-  }));
-  const [main, extra] = module.fields.map(name => values[name]);
-  const secondary = key === "links" ? webUrl(extra) : extra;
-  let error = "";
-  const invalidMain = !main || main.length > (key === "links" ? 100 : 160);
-  if (invalidMain) error = `请输入有效的${key === "links" ? "名称" : "标题"}。`;
-  else if (key === "links" && (!secondary || secondary.length > 2048)) error = "请输入有效的 HTTP 或 HTTPS 网址。";
-  else if (key === "tasks" && extra && !validDate(extra)) error = "请输入有效的截止日期。";
-  if (error) return editor(document, key, action, { ...record, ...values }, error, keepCompleted, module.fields[invalidMain ? 0 : 1]);
-  const [first, second] = module.fields;
-  if (action === "new") {
-    await db.prepare(`INSERT INTO ${module.table} (owner, ${first}, ${second}, selection_key) VALUES (?, ?, ?, ?)`)
-      .bind(owner, main, secondary || null, crypto.randomUUID()).run();
-  } else {
-    await db.prepare(`UPDATE ${module.table} SET ${first} = ?, ${second} = ? WHERE owner = ? AND id = ?`)
-      .bind(main, secondary || null, owner, id).run();
-  }
-  return redirect(record?.completed || keepCompleted ? completedPage : base);
-}
-
-async function deleteSelected(db, request, key, owner, completed, message) {
-  const form = await request.formData();
-  const selected = new Map();
-  for (const value of form.getAll("selected")) {
-    let pair;
-    try { pair = JSON.parse(value); } catch { pair = null; }
-    if (!Array.isArray(pair) || pair.length !== 2 || !Number.isSafeInteger(pair[0]) || pair[0] < 1 ||
-        (pair[1] !== null && (typeof pair[1] !== "string" || !/^[0-9a-f-]{36}$/.test(pair[1])))) {
-      return message(422, "无效的选择", "请重新选择要删除的记录。");
-    }
-    selected.set(pair[0], pair[1]);
-  }
-  if (!selected.size) return message(422, "请选择要删除的记录", "请回到列表后重新选择。");
-
-  const tasks = key === "tasks";
-  const scope = tasks ? " AND completed = ?" : "";
-  const bindings = tasks ? [owner, Number(completed)] : [owner];
-  await db.prepare(`DELETE FROM ${modules[key].table}
-    WHERE owner = ?${scope}
-      AND (id, coalesce(selection_key, '')) IN (
-        SELECT json_extract(value, '$[0]'), coalesce(json_extract(value, '$[1]'), '')
-        FROM json_each(?)
-      )`).bind(...bindings, JSON.stringify([...selected])).run();
-  return redirect(`/workspace/${key}/${tasks && completed ? "?status=completed" : ""}`);
 }
 
 function acceptsGzip(request) {
@@ -539,27 +308,7 @@ export default {
       if (path === "/workspace/settings/home-image/") return await saveHomeImage(request, env, owner);
       if (path === "/workspace/settings/about/") return await saveAbout(request, db, owner);
       if (path.startsWith("/workspace/projects/")) return await handleProjects(request, env, owner, { document, message, redirect });
-      const bulk = /^\/workspace\/(links|tasks)\/bulk-delete\/$/.exec(path);
-      if (bulk) {
-        if (read) return new Response(null, { status: 405, headers: { Allow: "POST" } });
-        return await deleteSelected(db, request, bulk[1], owner, url.searchParams.get("status") === "completed", message);
-      }
-      const match = /^\/workspace\/(links|tasks)\/(?:(new)\/|([1-9]\d*)\/(edit|delete|status)\/)?$/.exec(path);
-      if (!match) return message(404, "页面不存在", "请从首页进入。");
-      const [, key, newAction, rawId, itemAction] = match;
-      const action = newAction || itemAction;
-      if (!action && read) return await recordList(db, owner, key, url.searchParams.get("status") === "completed", document);
-      if (!action || (action === "status" && (read || key !== "tasks"))) {
-        return new Response(null, { status: 405, headers: { Allow: action === "status" ? "POST" : "GET, HEAD" } });
-      }
-      const id = Number(rawId);
-      const record = rawId && Number.isSafeInteger(id)
-        ? await db.prepare(`SELECT * FROM ${modules[key].table} WHERE owner = ? AND id = ?`).bind(owner, id).first()
-        : null;
-      if (rawId && !record) return message(404, "记录不存在", "可以从工作台重新打开列表。");
-      const keepCompleted = key === "tasks" && action === "new" && url.searchParams.get("status") === "completed";
-      if (read) return editor(document, key, action, record ?? {}, "", keepCompleted);
-      return await writeRecord(db, request, key, action, owner, id, record, keepCompleted, { document, message });
+      return await handleRecords(request, db, owner, { document, message, redirect });
     } catch (error) {
       console.error("Workspace operation failed", error?.name);
       return message(503, "工作台暂不可用", "请稍后重试。");
