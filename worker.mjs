@@ -13,7 +13,7 @@ const modules = {
   settings: { label: "站点设置" },
 };
 
-const initialBackground = "html{background:#f5f7fa}";
+const initialBackground = "html{background:#090b0d}";
 const securityHeaders = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "same-origin",
@@ -33,19 +33,19 @@ function renderPage(name, local, origin, title, body, {
     homepage ? ["about"] : resume ? ["resume-viewer"] : [];
   const description = publicMeta && escape(Array.from(publicMeta.description.replace(/\s+/g, " ").trim() || title).slice(0, 160).join(""));
   const safeName = escape(name);
-  const initial = new Intl.Segmenter().segment(name)[Symbol.iterator]().next().value?.segment ?? "站";
   const navigation = privatePage
     ? '<a class="button header-button" href="/">返回首页</a>' + (local ? '' : '<a href="/signout-with-chatgpt?return_to=%2F" target="_top">退出登录</a>')
-    : '<a href="/#about">关于我</a><a href="/#projects">我的作品</a><a class="button header-button" href="/workspace/">工作台</a>';
+    : `<div class="chapters"><a href="/">首页</a><a href="/#about">关于我</a><a href="/#projects">作品</a><a href="/resume/">简历</a></div>
+      <a class="button header-button" href="/workspace/"><span class="grid-icon" aria-hidden="true"></span>工作台</a>`;
   const workspaceTabs = [
     ["", "概览"], ...Object.entries(modules).map(([key, data]) => [key, data.label]),
   ].map(([key, label]) => `<a href="/workspace/${key ? key + "/" : ""}"${key === module ? ' aria-current="page"' : ""}>${label}</a>`).join("");
   const content = privatePage
-    ? `<div class="workspace wrap"><nav class="workspace-nav" aria-label="工作台导航">${workspaceTabs}</nav>${body}</div>`
+    ? `<div class="workspace wrap"><nav class="workspace-nav" aria-label="工作台导航">${workspaceTabs}<a href="/resume/">简历</a></nav>${body}</div>`
     : body;
   return new Response(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f5f7fa"><title>${escape(title)} · ${safeName}</title>
+<meta name="theme-color" content="#090b0d"><title>${escape(title)} · ${safeName}</title>
 ${publicMeta ? `<meta name="description" content="${description}">
 <meta property="og:title" content="${escape(title)} · ${safeName}">
 <meta property="og:description" content="${description}">
@@ -59,7 +59,7 @@ ${scripts.map(script => `<script type="module" src="${assetUrl(script + ".js")}"
 <body class="${privatePage ? "app-page" : "public-page"}"${local ? " data-local-site" : ""}>
 <a class="skip-link" href="#main">跳至主要内容</a>
 <header class="site-header"><nav class="header-inner" aria-label="主导航">
-<a class="brand" href="/"><span class="brand-mark" aria-hidden="true">${escape(initial)}</span><span class="brand-name">${safeName}</span></a>
+<a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><img width="40" height="32" src="${assetUrl("favicon.svg")}" alt=""></span><span class="brand-name">${safeName}</span></a>
 <div class="header-links">${navigation}</div></nav><div class="site-loading" aria-hidden="true"></div></header>
 <main id="main" data-site-page>${content}</main>
 <footer class="site-footer"><div class="header-inner"><span class="site-name">${safeName} · 个人网站</span><a href="/">首页</a></div></footer>
@@ -69,7 +69,7 @@ ${scripts.map(script => `<script type="module" src="${assetUrl(script + ".js")}"
       ...securityHeaders,
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "private, no-store",
-      "Content-Security-Policy": "default-src 'none'; style-src 'self' 'sha256-OjLtC8nuoxFq9ga2XaqCVC0m5EEaeDchaM+EpJFpTzs='; img-src 'self' data: blob: https:; script-src 'self'; worker-src 'self'; connect-src 'self'; font-src 'self' data: blob:; base-uri 'none'; form-action 'self'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'self' 'sha256-hNXI7vYuCIA1qdBQkKajfN0BQbRjgdlIMK6UVltLWds='; img-src 'self' data: blob: https:; script-src 'self'; worker-src 'self'; connect-src 'self'; font-src 'self' data: blob:; base-uri 'none'; form-action 'self'",
     },
   });
 }
@@ -121,16 +121,44 @@ async function home(env, owner, name, document) {
       unavailable = true;
     }
   }
+  const length = Array.from(name).length;
+  const size = length > 12 ? "extended" : length > 4 ? "long-name" : "";
   return document("个人主页", `
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-content"><p class="kicker">你好，我是</p><h1 id="hero-title">${escape(name)}</h1>
-        <div class="hero-actions"><a class="button primary-button" href="#about">关于我</a>
-          <a class="button outline-button" href="/resume/">查看简历</a>
-          <a class="button outline-button" href="#projects">查看作品</a>
-        </div></div>
-      <figure class="portrait-card"><img src="${homeImageUrl(imageVersion)}" width="${imageWidth}" height="${imageHeight}" alt="${imageVersion ? `${escape(name)}的首页图片` : ""}" fetchpriority="high"></figure>
-    </section>${owner ? homeOverview(pending, recent, bookmarks, unavailable) : ""}
-    ${aboutSection(about)}${portfolio(projects, Boolean(owner), unavailable)}`,
+    <lin-hangar data-engine="${assetUrl("assembly.js")}">
+      <div class="viewport">
+        <img class="hangar-plate" src="${assetUrl("hangar.webp")}" alt="雨夜机库，巨大的钢梁组成一个林字" fetchpriority="high">
+        <div class="inspection" data-backdrop="${assetUrl("bay.webp")}" aria-hidden="true"></div>
+        <div class="weather" aria-hidden="true"></div>
+        <div class="identity">
+          <p class="designation" lang="en">LIN’S HANGAR</p>
+          <h1 class="${size}">${escape(name)}</h1>
+          <div class="launch">
+            <a href="#about" class="enter"><span>开始探索</span><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M2 7V2H7M13 2h5v5m0 6v5h-5M7 18H2v-5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="10" cy="10" r="2"/></svg></a>
+            ${owner ? '<a href="#terminal" data-quick><span class="switch-icon" aria-hidden="true"></span>快捷面板</a>' : ""}
+          </div>
+        </div>
+        <div class="instrument">
+          <a class="scroll-cue" href="#about"><span aria-hidden="true"></span>向下滚动</a>
+          <div class="track" aria-hidden="true"><div></div></div>
+          <button type="button" data-motion hidden aria-label="暂停动态效果"></button>
+          <button type="button" data-full hidden aria-label="全屏浏览"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+        </div>
+      </div>
+    </lin-hangar>
+    <div class="profile wrap" id="about">
+      <div class="profile-visual">
+        <img src="${homeImageUrl(imageVersion)}" width="${imageWidth}" height="${imageHeight}" alt="${imageVersion ? `${escape(name)}的首页图片` : ""}" loading="lazy">
+        <button type="button" class="bead" aria-label="拼豆彩蛋，查看生活片段" hidden></button>
+      </div>
+      ${aboutSection(about)}
+    </div>
+    ${portfolio(projects, Boolean(owner), unavailable)}
+    <section class="terminal wrap" id="terminal">
+      <h2>个人终端</h2>
+      <div class="terminal-links"><a href="/resume/">查看简历</a><a href="/workspace/">进入工作台</a></div>
+      ${owner ? homeOverview(pending, recent, bookmarks, unavailable) : ""}
+    </section>
+    ${owner ? '<dialog class="quick-panel" aria-label="快捷面板"><form method="dialog"><button aria-label="关闭快捷面板">×</button></form></dialog>' : ""}`,
   { homepage: true, publicMeta: { description: about.intro, image: homeImageUrl(imageVersion) } });
 }
 
@@ -154,9 +182,9 @@ async function dashboard(db, owner, document) {
     recentTasks(db, owner, 3),
   ]);
   const cards = [
+    ["tasks"],
     ["links", "常用导航", "管理链接", "还没有常用链接。", "添加链接",
       bookmarks.map(row => `<li>${bookmarkShortcut(row)}</li>`).join("")],
-    ["tasks"],
     ["projects", "作品管理", "管理作品", "", "添加作品", ""],
   ];
   return document("工作台", `

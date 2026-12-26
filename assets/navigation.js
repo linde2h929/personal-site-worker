@@ -1,3 +1,4 @@
+import "./hangar.js";
 import { focusWithoutScrolling, loadShortcutIcons, localPage, readPage } from "./page.js";
 import { syncList } from "./workspace-list.js";
 import { formProblem, submitWorkspace } from "./workspace-forms.js";
@@ -40,7 +41,7 @@ function savePosition() {
 function replacePage(page) {
   const links = document.querySelector(".header-links");
   if (!links.isEqualNode(page.links)) links.replaceWith(page.links);
-  for (const selector of [".brand-name", ".brand-mark", ".site-name"]) {
+  for (const selector of [".brand-name", ".site-name"]) {
     const text = page.document.querySelector(selector)?.textContent;
     const element = document.querySelector(selector);
     if (element && text != null && element.textContent !== text) element.textContent = text;

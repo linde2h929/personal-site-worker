@@ -90,9 +90,12 @@ test("local HTTP startup, persistent workspace and isolated data directories", {
       assert.deepEqual(sources.map(src => src.split("?")[0]), ["navigation", ...modules].map(name => "/static/" + name + ".js"));
       for (const src of sources) urls.add(src);
       for (const [, href] of html.matchAll(/<link rel="(?:stylesheet|icon)"[^>]* href="([^"]+)"/g)) urls.add(href);
+      const scene = Array.from(html.matchAll(/(?:data-engine|data-backdrop|src)="(\/static\/(?:assembly\.js|hangar\.webp|bay\.webp)\?v=[^"]+)"/g), match => match[1]);
+      assert.equal(scene.length, path === "/" ? 3 : 0);
+      for (const src of scene) urls.add(src);
       if (path !== "/") assert.match(html, /name="robots" content="noindex"/);
     }
-    assert.equal(urls.size, 6);
+    assert.equal(urls.size, 9);
     for (const src of urls) {
       const response = await get(src, { headers: { "Accept-Encoding": "br, gzip" } });
       assert.equal(response.headers.get("content-encoding"), "gzip");

@@ -43,15 +43,17 @@ try {
   await rm(outputManifest, { force: true });
 }
 const siteAssets = {};
-for (const name of ["site.css", "navigation.js", "home-image-editor.js", "about.js", "resume-viewer.js", "favicon.svg"]) {
+for (const name of ["site.css", "navigation.js", "assembly.js", "hangar.webp", "bay.webp", "home-image-editor.js", "about.js", "resume-viewer.js", "favicon.svg"]) {
   let code;
   const loader = extname(name).slice(1);
-  if (name === "navigation.js") {
+  if (name === "navigation.js" || name === "assembly.js") {
     const result = await build({
-      entryPoints: [join("assets", name)], bundle: true, write: false, format: "iife",
+      entryPoints: [join("assets", name)], bundle: true, write: false, format: name === "assembly.js" ? "esm" : "iife",
       minify: true, target: "es2022", charset: "utf8",
     });
     code = result.outputFiles[0].text;
+  } else if (loader === "webp") {
+    code = await readFile(join("assets", name));
   } else {
     code = await readFile(join("assets", name), "utf8");
     if (name === "resume-viewer.js") code = `const enginePath = ${JSON.stringify(pdfAssetPrefix)};\n${code}`;
@@ -60,7 +62,7 @@ for (const name of ["site.css", "navigation.js", "home-image-editor.js", "about.
     }
   }
   const hash = createHash("sha256").update(code).digest("hex").slice(0, 8);
-  const type = { css: "text/css; charset=utf-8", js: types[".js"], svg: "image/svg+xml" }[loader];
+  const type = { webp: "image/webp", css: "text/css; charset=utf-8", js: types[".js"], svg: "image/svg+xml" }[loader];
   siteAssets[name] = { hash, type, gzip: gzipSync(code, { level: 9 }).toString("base64") };
 }
 const globals = {

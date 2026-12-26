@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="16" fill="#2059ad"/>
-  <text x="32" y="47" text-anchor="middle" font-size="44" font-family="sans-serif" fill="white">示</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 64">
+  <g fill="#ff6428" transform="translate(7 0) skewX(-9)">
+    <path id="tree" d="M15 3h9v12h13v8H26l10 19-5 9-7-14v24h-9V37L4 58H-5l18-35H2v-8h13z"/>
+    <use href="#tree" x="36"/>
+  </g>
 </svg>

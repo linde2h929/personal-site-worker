@@ -1,12 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 865">
   <defs>
-    <linearGradient id="sky" x2="1" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#e8f4ff"/>
-      <stop offset="1" stop-color="#83afe0"/>
-    </linearGradient>
+    <pattern width="32" height="32" patternUnits="userSpaceOnUse" id="grid">
+      <circle cx="16" cy="16" r="1.9" fill="#485251"/>
+    </pattern>
   </defs>
-  <path fill="url(#sky)" d="M0 0h640v865H0z"/>
-  <circle cx="440" cy="286" r="81" fill="#fff4d8"/>
-  <path fill="#6999cc" d="M0 602 216 349l256 300 168-164v380H0z"/>
-  <path fill="#3b6a9c" d="m0 701 161-121 119 91 143-150 217 228v116H0z"/>
+  <path fill="#111517" d="M0 0h640v865H0z"/>
+  <path fill="url(#grid)" d="M0 0h640v865H0z"/>
+  <path stroke="#ff6428" stroke-width="5" fill="none" d="M40 96V40h56m448 0h56v56M40 769v56h56m448 0h56v-56"/>
 </svg>

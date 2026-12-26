@@ -32,7 +32,7 @@ export function aboutSection({ intro, cards }) {
     <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
       <path d="${path}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
     </svg></button>`;
-  return `<section class="about wrap${cards.length ? "" : " about-solo"}" id="about" aria-labelledby="about-title">
+  return `<section class="about${cards.length ? "" : " about-solo"}" aria-labelledby="about-title">
     <div class="about-copy"><h2 id="about-title">关于我</h2>${intro ? `<p>${escape(intro)}</p>` : ""}</div>
     ${cards.length ? `<life-carousel class="life-carousel" role="region" aria-label="生活卡片">
       <div class="life-slides" id="life-slides">${cards.map((card, i) => `<article class="life-slide"${i ? ' aria-hidden="true" inert' : ''}>

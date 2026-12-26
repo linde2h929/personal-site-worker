@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { PDFDocument } from "pdf-lib";
 import { chromium } from "playwright-core";
 
 const tasks = "/workspace/tasks/";
@@ -201,6 +202,8 @@ async function exercise(t, browser, origin, width, height) {
     for (const path of ["/?ref=share", "/workspace/?ref=share"]) {
       await page.goto(path);
       await page.locator(open).evaluate(el => el.scrollIntoView({ block: "center" }));
+      // The new mobile dashboard puts tasks first, so centering alone can leave scrollY at zero.
+      if (mobile && path.startsWith("/workspace/")) await page.evaluate(() => scrollTo(0, 80));
       const position = await page.evaluate(() => scrollY);
       if (mobile || path.startsWith("/?")) assert.ok(position > 0);
       await press(open);
@@ -278,6 +281,113 @@ async function exercise(t, browser, origin, width, height) {
     await page.locator(".list-empty").waitFor();
     assert.equal(await page.locator("dialog[open]").count(), 0);
     assert.equal((await (await context.request.get(links)).text()).includes(name), false);
+  });
+  await t.test("the quick panel shares task state with the home list without moving the viewport", async () => {
+    const title = `面板待办-${width}`;
+    await create(title);
+    await page.goto("/");
+    await press("[data-quick]");
+    const overlay = page.locator(".quick-panel[open]");
+    await overlay.waitFor();
+    await press(`[aria-label="完成 ${title}"]`);
+    await overlay.getByLabel(`重新打开 ${title}`).waitFor();
+    await press('[aria-label="关闭快捷面板"]');
+    await page.locator("#terminal").getByLabel(`重新打开 ${title}`).waitFor();
+    assert.equal(await page.evaluate(() => scrollY), 0);
+    assert.equal(await page.locator(".home-overview").count(), 1);
+    await press("[data-quick]");
+    await page.keyboard.press("Escape");
+    await overlay.waitFor({ state: "detached" });
+  });
+
+  await t.test("the scroll scene is reversible and removed when leaving the homepage", async () => {
+    await page.goto("/");
+    await page.locator(".inspection canvas, lin-hangar[data-still]").first().waitFor({ state: "attached" });
+    if (await page.locator(".inspection canvas").count()) {
+      await page.evaluate(() => scrollTo(0, innerHeight));
+      await page.waitForFunction(() => document.querySelector(".inspection").style.opacity === "1");
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.waitForFunction(() => document.querySelector(".inspection").style.opacity === "0");
+    } else {
+      assert.equal(await page.locator(".hangar-plate").evaluate(img => img.naturalWidth > 0), true);
+    }
+    await press("[data-motion]");
+    await page.locator("lin-hangar[data-paused]").waitFor();
+    await press(".enter");
+    await page.waitForURL("**/#about");
+    await press(".header-button");
+    await page.waitForURL("**/workspace/");
+    assert.equal(await page.locator(".inspection canvas").count(), 0);
+    await press(".brand");
+    await page.locator("lin-hangar").waitFor();
+    assert.equal(await page.locator("lin-hangar").count(), 1);
+  });
+
+  await t.test("reduced motion bypasses the engine and keeps navigation usable", async () => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const requested = [];
+    const track = r => { if (r.url().includes("/static/assembly.js")) requested.push(r.url()); };
+    page.on("request", track);
+    try {
+      await page.goto("/");
+      await page.locator("lin-hangar[data-paused]").waitFor();
+      await press(".enter");
+      await page.waitForURL("**/#about");
+      await press(".bead");
+      assert.equal(await page.locator(".bead.lit").count(), 1);
+      await press('.chapters a[href="/#projects"]');
+      await page.waitForURL("**/#projects");
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.deepEqual(requested, []);
+    } finally {
+      page.off("request", track);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+    }
+  });
+  await t.test("an unavailable 3D module leaves the poster and chapters usable", async () => {
+    await page.route("**/static/assembly.js?*", route => route.abort(), { times: 1 });
+    await page.goto("/");
+    await page.locator("lin-hangar[data-still]").waitFor();
+    await page.locator(".hangar-plate").evaluate(img => img.decode());
+    await press(".enter");
+    await page.waitForURL("**/#about");
+    assert.equal(await page.locator(".inspection canvas").count(), 0);
+  });
+
+  await t.test("photo and covered project round-trip through the new homepage", async () => {
+    const art = join(process.cwd(), "assets", "hangar.webp");
+    await page.goto("/workspace/settings/");
+    await page.locator("#home-image-file:enabled").setInputFiles(art);
+    await press('home-image-editor button[type="submit"]');
+    await page.locator('[data-current-image][src^="/home-image/"]').waitFor();
+    const title = `展览测试-${width}`;
+    await page.goto("/workspace/projects/new/");
+    await page.locator("#project-title").fill(title);
+    await page.locator("#project-description").fill("封面与详情测试");
+    await page.locator("#project-cover").setInputFiles(art);
+    await page.locator(".project-visibility input").check();
+    await press(".project-editor button");
+    await page.waitForURL("**/workspace/projects/");
+    await press(".brand");
+    await page.locator('.profile-visual img[src^="/home-image/"]').waitFor();
+    const card = page.locator(".project-card").filter({ hasText: title });
+    await card.scrollIntoViewIfNeeded();
+    await card.locator("img").evaluate(image => image.decode());
+    await card.locator(".project-card-link").click();
+    await page.getByRole("heading", { name: title }).waitFor();
+    await page.locator(".project-detail-cover").evaluate(image => image.decode());
+  });
+
+  await t.test("the personal terminal opens the private PDF viewer", async () => {
+    await page.goto("/");
+    await press('.terminal-links a[href="/resume/"]');
+    const pdf = await PDFDocument.create();
+    pdf.addPage().drawText("Private viewer test");
+    await page.locator('input[name="resume"]').setInputFiles({
+      name: "test.pdf", mimeType: "application/pdf", buffer: Buffer.from(await pdf.save())
+    });
+    await page.locator(".resume-sheet canvas").waitFor();
+    assert.equal(await page.locator(".resume-sheet").count(), 1);
   });
   assert.deepEqual(errors, []);
 }
